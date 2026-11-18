@@ -24,6 +24,7 @@ from typing import Callable
 from .adapters import Invocation, build_invocation, is_usage_exhausted, parse_output
 from .config import AgentConfig, BridgeConfig
 from .envpolicy import MAX_DEPTH, build_env, current_depth, scrub
+from .natives import PREPARE_TIMEOUT, OmpNatives
 from .paths import PathPolicyError, PinnedDir, check_pinned, pin_workspace
 from .procs import ProcSpec, run_group
 from .store import TERMINAL, Store
@@ -165,6 +166,7 @@ class Supervisor:
         self._closed = False
         self.failed: str | None = None
         self.classify_usage = False  # v2 only: report usage_exhausted; v1 keeps `failed` until cutover
+        self._omp_natives = OmpNatives()
 
     # ---- admission -----------------------------------------------------
     def _agent(self, agent_id: str) -> AgentConfig:
@@ -282,6 +284,14 @@ class Supervisor:
             return f"scope_revoked: {e.code} at launch; not started"
         return None
 
+    async def _prepare(self, argv: list[str], job: _Job, tmp: Path) -> bool:
+        """Run omp once outside the sandbox (no task input) so it unpacks its natives."""
+        res = await run_group(ProcSpec(
+            argv=argv, env=build_env(tmp, job.agent.env_passthrough), stdin=None, cwd=str(tmp), pass_fds=(),
+            timeout=PREPARE_TIMEOUT, grace=self.s.kill_grace_seconds, out_cap=1 << 20, err_tail=STDERR_TAIL_BYTES),
+            job.stop)
+        return res.outcome == "exited" and res.returncode == 0
+
     async def _execute(self, job: _Job, tmp: Path) -> tuple[str, dict]:
         try:
             check_pinned(job.ws, self.s.allowed_roots, [self.s.state_dir])
@@ -291,6 +301,9 @@ class Supervisor:
         if job.stop.is_set():
             return self._stopped(job, started=False)
         tmp.mkdir(mode=0o700, exist_ok=True)
+        await self._omp_natives.ensure(job.agent, lambda argv: self._prepare(argv, job, tmp))
+        if job.stop.is_set():
+            return self._stopped(job, started=False)
         res = await run_group(ProcSpec(
             argv=job.inv.argv, env=build_env(tmp, job.agent.env_passthrough), stdin=job.inv.stdin,
             cwd=job.ws.launch_cwd, pass_fds=(job.ws.fd,), timeout=job.timeout,
