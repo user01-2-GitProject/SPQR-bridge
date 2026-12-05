@@ -78,6 +78,8 @@ credential.
 
 Threat model and hardening details: `docs/SECURITY.md`.
 
+The authenticated v2 bridge also supports [the Dispatch Ledger, queue reasons, and OUTBOX seals](docs/CLIENTS.md#dispatch-ledger-queue-reasons-and-outbox-seals).
+
 ## Agent status on this machine
 | Agent | Registry default | Status |
 |---|---|---|

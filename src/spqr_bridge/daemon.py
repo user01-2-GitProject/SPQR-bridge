@@ -60,6 +60,10 @@ class Get(_Arguments):
     wait_seconds: float = Field(default=0, ge=0, le=10)
 
 
+class ListTasks(_Arguments):
+    limit: int = Field(default=20, ge=1, le=100)
+
+
 class Cancel(_Arguments):
     task_id: str
 
@@ -294,6 +298,8 @@ class SharedOwner:
                 result = gate.list_agents()
             elif tool == "start_task":
                 result = await gate.start(**Start.model_validate(args).model_dump())
+            elif tool == "list_tasks":
+                result = await gate.list_tasks(ListTasks.model_validate(args).limit)
             elif tool == "get_task":
                 arg = Get.model_validate(args)
                 result = await gate.wait(arg.task_id, arg.wait_seconds)

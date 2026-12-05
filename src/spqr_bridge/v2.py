@@ -106,6 +106,11 @@ def build_v2_server(cfg: BridgeConfig, registry_path: Path, auth: AuthContext) -
                                                 idempotency_key, grant_id))
 
     @mcp.tool()
+    async def list_tasks(limit: Annotated[int, Field(strict=True, ge=1, le=100)] = 20) -> dict[str, Any]:
+        """Recover IDs and status for your recent jobs, without exposing prompts or results."""
+        return await _call(holder["gate"].list_tasks(limit))
+
+    @mcp.tool()
     async def get_task(task_id: str, wait_seconds: Annotated[float, Field(ge=0, le=10)] = 0) -> dict[str, Any]:
         """Get one of your tasks, optionally waiting up to wait_seconds (0..10) for completion."""
         return await _call(holder["gate"].wait(task_id, wait_seconds))

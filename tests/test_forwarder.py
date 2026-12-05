@@ -116,7 +116,7 @@ async def test_actual_stdio_mcp_discovery_and_call(fake_daemon, tmp_path):
     async with Client(params, read_timeout_seconds=20) as client:
         tools = await client.list_tools()
         assert {tool.name for tool in tools.tools} == {
-            "list_agents", "start_task", "get_task", "cancel_task"}
+            "list_agents", "start_task", "get_task", "list_tasks", "cancel_task"}
         start = next(tool for tool in tools.tools if tool.name == "start_task")
         assert "grant_id" in start.input_schema["properties"]
         assert not {"token", "principal_id"} & set(start.input_schema["properties"])
@@ -211,7 +211,7 @@ async def test_existing_mcp_discovery_fails_after_revocation(env_setup):
                                         "--token-file", str(token)])
     async with SharedOwner(load_config(cfg), reg, sock):
         async with Client(params, read_timeout_seconds=20) as client:
-            assert len((await client.list_tools()).tools) == 4
+            assert len((await client.list_tools()).tools) == 5
             write_registry(reg, registry_text(workspace, principals={"caesar": {"enabled": False}}))
             with pytest.raises(MCPError, match="authentication"):
                 await client.list_tools()

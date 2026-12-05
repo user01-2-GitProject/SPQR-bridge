@@ -188,6 +188,12 @@ class PrincipalGate:
         self._audit(tool, "ok", task_id)
         return out
 
+    async def list_tasks(self, limit: int) -> dict:
+        async def run():
+            self._registry()
+            return {"tasks": self.store.recent_tasks(self.pid, limit)}
+        return await self._audited("list_tasks", None, run)
+
     async def wait(self, task_id: str, seconds: float) -> dict:
         async def run():
             self._registry()

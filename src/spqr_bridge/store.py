@@ -58,6 +58,7 @@ _V2_SCHEMA = (
     # durable usage stops: survive job pruning; cleared only by Jimmy's [usage_cleared] line
     "CREATE TABLE IF NOT EXISTS usage_stops (agent_id TEXT NOT NULL, at REAL NOT NULL, task_id TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS jobs_lineage ON jobs (principal_id, grant_id, agent_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS jobs_recent ON jobs (principal_id, created_at DESC)",
 )
 _V2_COLUMNS = ("principal_id", "grant_id", "scope_json")
 
@@ -132,6 +133,14 @@ class Store:
         self.db.execute("COMMIT")
 
     # ---- v2 queries (all scoped by principal where they return job data) ----
+    def recent_tasks(self, principal_id: str, limit: int) -> list[dict]:
+        """Return only the authenticated principal's allowlisted job metadata."""
+        return [dict(row) for row in self.db.execute(
+            "SELECT task_id, agent_id, state, created_at, started_at, finished_at "
+            "FROM jobs WHERE principal_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (principal_id, limit),
+        )]
+
     def receipt(self, principal_id: str, key: str) -> dict | None:
         row = self.db.execute("SELECT * FROM idempotency_receipts WHERE principal_id=? AND idem_key=?",
                               (principal_id, key)).fetchone()

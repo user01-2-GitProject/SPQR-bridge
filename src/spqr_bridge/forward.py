@@ -31,7 +31,7 @@ MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 REQUEST_TIMEOUT = 15
 _ID = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
-TOOLS = frozenset({"list_agents", "start_task", "get_task", "cancel_task"})
+TOOLS = frozenset({"list_agents", "start_task", "get_task", "list_tasks", "cancel_task"})
 INSTRUCTIONS = (
     "Delegate bounded work through the shared SPQR owner. Without grant_id work is read-only. "
     "Poll get_task with wait_seconds up to 10. Usage exhaustion and loop caps are final stops: "
@@ -183,6 +183,11 @@ def build_forward_server(forwarder: Forwarder) -> MCPServer:
         return await call("start_task", {"agent_id": agent_id, "task": task, "workspace": workspace,
                                         "context": context, "access": access, "timeout_seconds": timeout_seconds,
                                         "idempotency_key": idempotency_key, "grant_id": grant_id})
+
+    @mcp.tool()
+    async def list_tasks(limit: Annotated[int, Field(strict=True, ge=1, le=100)] = 20) -> dict[str, Any]:
+        """Recover IDs and status for your recent jobs, without exposing prompts or results."""
+        return await call("list_tasks", {"limit": limit})
 
     @mcp.tool()
     async def get_task(task_id: str, wait_seconds: Annotated[float, Field(ge=0, le=10)] = 0) -> dict[str, Any]:

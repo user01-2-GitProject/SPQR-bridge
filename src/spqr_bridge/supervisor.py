@@ -23,6 +23,7 @@ from typing import Callable
 
 from .adapters import Invocation, build_invocation, is_usage_exhausted, parse_output
 from .config import AgentConfig, BridgeConfig
+from .dispatch_seal import build_dispatch_seal
 from .envpolicy import MAX_DEPTH, build_env, current_depth, scrub
 from .paths import PathPolicyError, PinnedDir, check_pinned, pin_workspace
 from .procs import ProcSpec, run_group
@@ -59,11 +60,11 @@ class _Lease:
     def __init__(self) -> None:
         self.readers = 0
         self.writer = False
-        self._q: collections.deque[tuple[bool, asyncio.Future]] = collections.deque()
+        self._q: collections.deque[tuple[bool, asyncio.Future, str | None]] = collections.deque()
 
     def _grant(self) -> None:
         while self._q:
-            write, fut = self._q[0]
+            write, fut, _ = self._q[0]
             if fut.done():  # cancelled waiter
                 self._q.popleft()
                 continue
@@ -78,9 +79,9 @@ class _Lease:
             if write:
                 return
 
-    async def acquire(self, write: bool) -> None:
+    async def acquire(self, write: bool, task_id: str | None = None) -> None:
         fut = asyncio.get_running_loop().create_future()
-        self._q.append((write, fut))
+        self._q.append((write, fut, task_id))
         self._grant()
         try:
             await fut
@@ -90,6 +91,23 @@ class _Lease:
             else:
                 self._grant()
             raise
+
+    def blocker(self, task_id: str) -> str | None:
+        """Report only why this waiter cannot proceed, never other jobs' identities."""
+        ahead = False
+        for write, fut, tid in self._q:
+            if fut.done():
+                continue
+            if tid == task_id:
+                if self.writer:
+                    return "active_writer_lease"
+                if ahead:
+                    return "lease_queue"
+                if write and self.readers:
+                    return "active_reader_lease"
+                return None
+            ahead = True
+        return None
 
     def release(self, write: bool) -> None:
         if write:
@@ -110,6 +128,7 @@ class _Job:
     stop: asyncio.Event = field(default_factory=asyncio.Event)
     reason: str | None = None
     runner: asyncio.Task | None = None
+    waiting_for_slot: bool = False
     prelaunch: Callable[[], None] | None = None  # v2: re-checks scope; raises BridgeError to refuse launch
 
     def request_stop(self, reason: str) -> None:
@@ -245,14 +264,22 @@ class Supervisor:
         detail = "cancel_task requested" if reason == "cancelled" else "bridge server shut down; not resumed"
         return reason, {"error": f"{reason}: {detail}" + ("" if started else " (before process start)")}
 
+    async def _take_slot(self, job: _Job) -> None:
+        # Check inside the acquiring task: another waiter can take the slot before it starts.
+        job.waiting_for_slot = self._sem.locked()
+        try:
+            await self._sem.acquire()
+        finally:
+            job.waiting_for_slot = False
+
     async def _run(self, job: _Job) -> None:
         held_lease = held_sem = False
         tmp = self.store.tmp_dir / job.tid
         state, fields = "failed", {"error": "internal_error: runner ended without a result"}
         try:
-            held_lease = await _until_stop(self._lease.acquire(job.write), job.stop)
+            held_lease = await _until_stop(self._lease.acquire(job.write, job.tid), job.stop)
             if held_lease:
-                held_sem = await _until_stop(self._sem.acquire(), job.stop)
+                held_sem = await _until_stop(self._take_slot(job), job.stop)
             refused = self._prelaunch_refusal(job) if not job.stop.is_set() else None
             if job.stop.is_set():
                 state, fields = self._stopped(job, started=False)
@@ -339,13 +366,21 @@ class Supervisor:
             raise BridgeError("unknown_task", "no such task_id")
         return row
 
-    @staticmethod
-    def _view(row: dict) -> dict:
+    def queue_reason(self, tid: str) -> str | None:
+        """Best-effort snapshot; a runnable job awaiting its next tick has no blocker."""
+        job = self._jobs.get(tid)
+        if job is None or job.stop.is_set():
+            return None
+        if job.waiting_for_slot:
+            return "worker_slot"
+        return self._lease.blocker(tid)
+
+    def _view(self, row: dict) -> dict:
         dur = (row["finished_at"] - row["started_at"]) if row["finished_at"] and row["started_at"] else None
         warnings: list[str] = []
         usage = _load_json(row["usage_json"], "usage_unreadable", warnings)
         denials = _load_json(row.get("permission_denials_json"), "permission_denials_unreadable", warnings)
-        return {
+        view = {
             "task_id": row["task_id"], "agent_id": row["agent_id"], "state": row["state"],
             "terminal": row["state"] in TERMINAL, "access": row["access"], "workspace": row["workspace"],
             "timeout_seconds": row["timeout_s"], "created_at": row["created_at"],
@@ -355,6 +390,13 @@ class Supervisor:
             "error": row["error"], "stderr_tail": row["stderr_tail"], "session_id": row["session_id"],
             "usage": usage, "permission_denials": denials, "warnings": warnings, "note": RESULT_NOTE,
         }
+        if seal := build_dispatch_seal(row):
+            view["dispatch_seal"] = seal
+        if row["state"] == "queued":
+            reason = self.queue_reason(row["task_id"])
+            if reason is not None:
+                view["queue_reason"] = reason
+        return view
 
     async def get(self, tid: str) -> dict:
         return self._view(self._row(tid))

@@ -40,7 +40,7 @@ async def test_revoked_forwarder_cannot_discover_tools(tmp_path):
                                       args=["-m", "spqr_bridge.forward", "--socket", str(socket),
                                             "--token-file", str(token)])
         async with Client(params, read_timeout_seconds=20) as client:
-            assert len((await client.list_tools()).tools) == 4
+            assert len((await client.list_tools()).tools) == 5
             registry.write_text(registry_text(workspace, principals={"caesar": {"enabled": False}}))
             with pytest.raises(Exception, match="authentication|unauthenticated"):
                 await client.list_tools()

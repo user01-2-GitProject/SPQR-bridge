@@ -10,7 +10,7 @@ from mcp.client.stdio import StdioServerParameters
 
 from v2_helpers import TOKENS, registry_text, write_registry
 
-V2_TOOLS = {"list_agents", "start_task", "get_task", "cancel_task"}
+V2_TOOLS = {"list_agents", "start_task", "get_task", "list_tasks", "cancel_task"}
 
 
 def payload(res):
@@ -50,6 +50,11 @@ async def test_v2_stdio_authenticated_session(files):
             if g["terminal"]:
                 break
         assert g["state"] == "succeeded" and g["principal_id"] == "caesar"
+        rows = payload(await c.call_tool("list_tasks", {"limit": 1}))["tasks"]
+        assert [(row["task_id"], row["state"]) for row in rows] == [(st["task_id"], "succeeded")]
+        assert set(rows[0]) == {"task_id", "agent_id", "state", "created_at", "started_at", "finished_at"}
+        for invalid in ({"limit": 0}, {"limit": 101}, {"limit": True}):
+            assert (await c.call_tool("list_tasks", invalid)).is_error
         bad = await c.call_tool("start_task", {"agent_id": "claude", "task": "x", "workspace": str(ws),
                                                "access": "write"})
         assert bad.is_error and "access_denied" in bad.content[0].text
