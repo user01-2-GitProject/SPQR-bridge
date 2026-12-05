@@ -149,9 +149,11 @@ def build_invocation(agent: AgentConfig, task: str, context: str | None, workspa
         if delegation:
             argv += ["--config", OMP_OVERLAY, "--no-session", "--no-extensions", "--no-skills"]
             if bridge_socket is None:
-                argv += ["--no-tools", "--tools", OMP_WRITE_TOOLS if access == "write" else OMP_READ_TOOLS]
+                argv += ["--no-tools"]
             else:
+                # --only-mcp filters server discovery. --no-tools would suppress the job server.
                 argv += ["--only-mcp", MCP_NAME]
+            argv += ["--tools", OMP_WRITE_TOOLS if access == "write" else OMP_READ_TOOLS]
         elif agent.sandbox is not None:
             argv = omp_sandbox_argv(agent, workspace, access) + argv
     elif agent.adapter == "command":

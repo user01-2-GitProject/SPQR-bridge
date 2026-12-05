@@ -78,9 +78,10 @@ or without a grant, the same principal + agent + workspace within a rolling 60 m
 - Plainly: without a grant the bound is 3 failures and 5 rounds per principal, agent and
   workspace per hour; a principal with many ceiling roots multiplies it. A per-principal
   hourly ceiling can be added later if that matters.
-- Admission is synchronous inside the single event loop (no await between the checks and
-  the job insert), so concurrent starts cannot overrun a cap (tested with simultaneous
-  starts). The failure cap and the tripwire share one lineage query.
+- The gate awaits `Supervisor.start()`. That coroutine does its admission work without
+  suspending, calling the gate's synchronous cap checks before inserting the job. Concurrent
+  starts therefore cannot overrun a cap (tested with simultaneous starts). The failure cap
+  and the tripwire share one lineage query.
 - Agent-internal turn limits (e.g. Claude --max-turns) are unchanged and separate.
 
 A4. Phase 1 simplifications chosen by the builder (keep it uncomplicated).
@@ -258,7 +259,8 @@ receive empty MCP configuration.~~ [Superseded for eligible workers by Decision 
   record and binds verification to that socket's job. When execution ends, the credential
   stops working and the socket is removed. Restart invalidates all old job credentials.
   Claude jobs run confined with no bridge MCP. Command jobs receive no credential or bridge MCP.
-- In delegation mode, the daemon launches tool-capable workers under bubblewrap and Landlock.
+- In delegation mode, the daemon launches tool-capable workers under bubblewrap, Landlock and
+  a seccomp filter for Linux keyring syscalls.
   The worker sees a private process namespace, home and runtime directories, selected
   read-only runtime files and its pinned workspace. The workspace is writable only for
   write jobs. The job socket is the only allowed local Unix socket endpoint for the worker.
@@ -289,7 +291,8 @@ export_status). Foreign/missing
 ownership checks precede every query response. No caller-controlled SQL identifiers.
 
 Admission checks idempotency, the global pending bound, current policy and the A3 caps, inserts
-the job and appends the admission audit, with no await in between (Amendment A3). No process
+the job and appends the admission audit. The gate awaits the supervisor, whose cap checks and
+job insert run without suspension (Amendment A3). The gate then appends the audit. No process
 launches before the insert. A duplicate matching receipt returns the same task reference; a
 mismatched request hash fails. Crash recovery records interrupted jobs before enabling admission.
 

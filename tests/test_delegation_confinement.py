@@ -40,7 +40,7 @@ def test_confined_worker_cannot_read_token_state_proc_or_write_read_only_workspa
     (workspace / "permitted").write_text("workspace data")
     tool = AgentConfig(adapter="codex", binary=Path("/usr/bin/python3"))
     script = """
-import os, sys
+import ctypes, errno, os, stat, sys
 from pathlib import Path
 
 assert Path("permitted").read_text() == "workspace data"
@@ -60,6 +60,15 @@ else:
 assert "DBUS_SESSION_BUS_ADDRESS" not in os.environ
 assert "SPQR_DELEGATION_TOKEN" not in os.environ
 assert Path(os.environ["CODEX_HOME"]).is_dir()
+for directory in ("/run/spqr-home", "/run/spqr-runtime", "/run/spqr-seed"):
+    assert stat.S_IMODE(os.stat(directory).st_mode) == 0o700
+system = ctypes.CDLL(None, use_errno=True)
+seccomp = ctypes.CDLL("libseccomp.so.2")
+for name in (b"keyctl", b"add_key", b"request_key"):
+    number = seccomp.seccomp_syscall_resolve_name(name)
+    assert number >= 0
+    assert system.syscall(number, 0, 0, 0, 0, 0) == -1
+    assert ctypes.get_errno() == errno.EPERM
 """
     with subprocess.Popen(["/usr/bin/sleep", "30"]) as host:
         argv = confinement_argv(tool, workspace, "read_only", protected=(tmp_path / "state",))
@@ -151,3 +160,65 @@ printf '%s' changed > changed.txt
     result = _run_sandbox(invocation.argv, cwd=workspace, env=confined_env(tmp_path, []))
     assert json.loads(result.stdout) == {"mcp": {"enableProjectConfig": False, "shared": False}}
     assert (workspace / "changed.txt").read_text() == "changed"
+
+
+def test_private_worker_directories_request_mode_0700(tmp_path):
+    tool = AgentConfig(adapter="codex", binary=Path("/usr/bin/python3"))
+    argv = confinement_argv(tool, tmp_path, "read_only")
+    for path in ("/run/spqr-home", "/run/spqr-runtime", "/run/spqr-seed"):
+        index = argv.index(path)
+        assert argv[index - 3:index] == ["--perms", "0700", "--dir"]
+
+
+def test_keyring_filter_is_loaded_and_inherited_across_exec():
+    import sys
+
+    from spqr_bridge.confinement import _KEYRING_FILTER
+
+    probe = r"""
+import ctypes, errno
+from pathlib import Path
+
+def filters():
+    return int(next(line.split()[1] for line in Path("/proc/self/status").read_text().splitlines()
+                    if line.startswith("Seccomp_filters:")))
+
+assert filters() == int(sys.argv[1]) + 1
+lib = ctypes.CDLL("libseccomp.so.2")
+system = ctypes.CDLL(None, use_errno=True)
+for name in (b"keyctl", b"add_key", b"request_key"):
+    number = lib.seccomp_syscall_resolve_name(name)
+    assert number >= 0
+    assert system.syscall(number, 0, 0, 0, 0, 0) == -1
+    assert ctypes.get_errno() == errno.EPERM
+"""
+    bootstrap = "import ctypes, errno, os, sys\n" + _KEYRING_FILTER + """
+from pathlib import Path
+before = next(line.split()[1] for line in Path("/proc/self/status").read_text().splitlines()
+              if line.startswith("Seccomp_filters:"))
+assert ctypes.CDLL(None).prctl(38, 1, 0, 0, 0) == 0  # PR_SET_NO_NEW_PRIVS
+deny_keyring_syscalls()
+os.execv(sys.executable, [sys.executable, "-I", "-c", "import sys\\n" + sys.argv[1], before])
+"""
+    result = subprocess.run([sys.executable, "-I", "-c", bootstrap, probe],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("access, expected", [
+    ("read_only", "read,bash,grep,glob,todo"),
+    ("write", "read,bash,grep,glob,todo,edit,write,ast_edit"),
+])
+def test_confined_omp_keeps_builtins_with_or_without_job_mcp(tmp_path, access, expected):
+    agent = AgentConfig(adapter="omp", binary=Path("/bin/sh"), allow_write=True,
+                        sandbox=Path("/usr/bin/bwrap"))
+    for endpoint in (tmp_path / "endpoint", None):
+        argv = build_invocation(agent, "test", None, tmp_path, access, delegation=True,
+                                bridge_socket=endpoint).argv
+        assert argv[argv.index("--tools") + 1] == expected
+        if endpoint:
+            assert argv[argv.index("--only-mcp") + 1] == "spqr-bridge"
+            assert "--no-tools" not in argv
+        else:
+            assert "--no-tools" in argv
+            assert "--only-mcp" not in argv

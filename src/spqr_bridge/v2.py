@@ -70,6 +70,7 @@ async def _call(coro) -> dict[str, Any]:
 def build_v2_server(cfg: BridgeConfig, registry_path: Path, auth: AuthContext) -> MCPServer:
     if cfg.server.delegation:
         raise ValueError("delegation requires the shared bridge daemon")
+    cfg.check_runtime_roots()
     holder: dict[str, PrincipalGate] = {}
 
     @asynccontextmanager

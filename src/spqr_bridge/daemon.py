@@ -97,6 +97,7 @@ class SharedOwner:
                  http_bind: str | None = None, http_port: int | None = None,
                  http_names: Iterable[str] = ()):
         self.cfg = prepare_config(cfg)
+        self.cfg.check_runtime_roots()
         self.registry = Path(registry).resolve()
         self.socket = Path(socket_path)
         self.http_bind = http_bind
@@ -109,19 +110,16 @@ class SharedOwner:
         self.connections: set[asyncio.Task] = set()
         self.socket_identity = None
         self.socket_lock: int | None = None
-        self.rate_tokens = 64.0
-        self.rate_at: float | None = None
+        self._rate: dict[bool, tuple[float, float]] = {}
 
-    def take_request(self, now: float | None = None) -> bool:
-        """Global bounded bucket before registry reads: burst 64, sustained 32/sec."""
+    def take_request(self, now: float | None = None, *, http: bool = False) -> bool:
+        """Independent ingress buckets before registry reads: burst 64, sustained 32/sec."""
         now = time.monotonic() if now is None else now
-        if self.rate_at is not None:
-            self.rate_tokens = min(64.0, self.rate_tokens + max(0, now - self.rate_at) * 32)
-        self.rate_at = now
-        if self.rate_tokens < 1:
-            return False
-        self.rate_tokens -= 1
-        return True
+        tokens, last = self._rate.get(http, (64.0, now))
+        tokens = min(64.0, tokens + max(0, now - last) * 32)
+        accepted = tokens >= 1
+        self._rate[http] = (tokens - accepted, now)
+        return accepted
 
     async def __aenter__(self):
         load_registry(self.registry)  # fail before recovery or socket creation
@@ -148,7 +146,8 @@ class SharedOwner:
             raise RuntimeError("another bridge owner holds this socket path") from None
         try:
             self.sup = Supervisor(self.cfg, Store(self.cfg.server.state_dir))
-            self.sup.job_dispatch = self.dispatch_job
+            if self.cfg.server.delegation:
+                self.sup.job_dispatch = self.dispatch_job
             self.sup.worker_protected = tuple(protected)
         except BaseException:
             await self.__aexit__(None, None, None)

@@ -103,3 +103,35 @@ async def test_request_rate_is_bounded_and_recovers(owner):
     assert sum(daemon.take_request(100) for _ in range(100)) == 64
     assert not daemon.take_request(100)
     assert sum(daemon.take_request(101) for _ in range(100)) == 32
+
+
+async def test_delegation_off_keeps_legacy_job_fields(env_setup, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    import spqr_bridge.daemon as daemon_mod
+
+    cfg_text, ws, _, tmp = env_setup
+    cfg = tmp / "bridge.toml"
+    cfg.write_text(cfg_text())
+    registry = write_registry(tmp / "registry.toml", registry_text(ws))
+    control = tmp / "control"
+    control.mkdir(mode=0o700)
+    socket_path = control / "bridge.sock"
+    listener = Mock()
+    listener.bind.side_effect = lambda _: socket_path.touch()
+    monkeypatch.setattr(daemon_mod, "socket", Mock(socket=Mock(return_value=listener)))
+    server = Mock(start_serving=AsyncMock(), wait_closed=AsyncMock())
+    monkeypatch.setattr(asyncio, "start_unix_server", AsyncMock(return_value=server))
+
+    async with SharedOwner(load_config(cfg), registry, socket_path) as owner:
+        assert owner.sup.job_dispatch is None
+        response = await owner.dispatch({
+            "token": TOKENS["caesar"], "principal_id": "caesar", "tool": "start_task",
+            "arguments": {"agent_id": "claude", "task": "test", "workspace": str(ws)},
+        })
+        assert response["ok"], response
+        view = response["result"]
+        row = owner.sup.store.get(view["task_id"])
+        for field in ("level", "parent_task_id", "root_task_id"):
+            assert field not in view
+            assert row[field] is None

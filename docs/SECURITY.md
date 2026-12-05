@@ -25,10 +25,14 @@ claimed for macOS or Windows.
   cwd and no inherited directory fd. The daemon closes its fd on
   duplicate/idempotent return, admission failure, cancel, completion and shutdown. A same-user
   process can still move the directory or an ancestor after launch.
-- **Control-plane placement.** The shared daemon refuses to start if any allowed root contains
-  its registry, socket directory or state directory. All seven slots may be issued write grants
-  subject to slot and agent ceilings. Explicit grant expiry may be up to 3650 days after issuance.
-  A start without `grant_id` has read-only scope.
+- **Control-plane placement.** Every job-owning CLI rejects allowed roots that contain or are
+  inside the running bridge package, the selected `--config` file, Python's purelib or platlib,
+  the active virtual environment, or any enabled agent executable or configured sandbox executable.
+  Checks cover configured symlink paths and resolved targets. Job workspace admission and launch
+  recheck the same boundary. The shared daemon also refuses any root containing its registry,
+  socket directory or state directory. All seven slots may be issued write grants subject to slot
+  and agent ceilings. Explicit grant expiry may be up to 3650 days after issuance. A start without
+  `grant_id` has read-only scope.
 - **Minimal environment.** Workers receive an allowlisted baseline and operator-listed variable
   *names*. Confined workers receive private HOME, XDG paths and `/tmp`, and the launcher filters
   loader, interpreter and bus variables. Unconfined workers use a private TMPDIR under
@@ -51,8 +55,10 @@ claimed for macOS or Windows.
   according to job access. The worker cannot mount the host's slot credential directory,
   SSH and GnuPG directories, daemon state, or other jobs' temporary directories. Landlock
   permits only the job's private host Unix socket endpoint when present. This blocks the
-  systemd user bus and Unix session D-Bus. The worker launch fails closed if the required
-  bubblewrap namespaces, Landlock ABI 9, or system Python bootstrap are unavailable.
+  systemd user bus and Unix session D-Bus. A seccomp filter inherited by the worker and its children
+  rejects `keyctl`, `add_key` and `request_key` with `EPERM`. The worker cannot read, modify or
+  join keyrings through those syscalls. The launch fails closed if the required bubblewrap
+  namespaces, Landlock ABI 9, system Python bootstrap or libseccomp filter are unavailable.
 - **Tree termination.** The daemon revalidates the slot and grant on job requests and polls
   active delegation jobs every 0.5 seconds. Revocation stops the affected tree. Parent exit,
   timeout or cancellation stops descendants, and usage exhaustion stops the tree. Cleanup
@@ -90,7 +96,7 @@ claimed for macOS or Windows.
 |---|---|---|---|
 | Claude Code | `--restricted`, `Read,Grep,Glob`, `dontAsk`, strict empty MCP | Adds `Edit,Write` with `acceptEdits` | Confined in delegation mode. Bridge MCP unavailable. |
 | Codex | Read-only workspace | Writable workspace | Native CLI sandbox with delegation off. Outer worker confinement and job bridge MCP when delegation is on and the level permits. |
-| OMP | Read-only workspace with bubblewrap configured or delegation on | Requires configured sandbox and write permission | Job bridge MCP when delegation is on and the level permits. With neither delegation nor configured bubblewrap, read-only is prompt-level. |
+| OMP | Read-only workspace with bubblewrap configured or delegation on | Requires configured sandbox and write permission | Confined jobs receive an access-specific built-in tool list. Eligible jobs also select the job bridge server with `--only-mcp spqr-bridge`. At the depth limit, `--no-tools` with `--tools` keeps the named built-ins and disables MCP. With neither delegation nor configured bubblewrap, read-only is prompt-level. |
 | Command | Operator-supplied executable and argv | Write mode rejected | Trusted scripts or tool-less adapters. No job credential, bridge MCP or additional worker confinement. |
 
 `doctor` scans each CLI's `--help` text and reports `flags_not_advertised`. This is informational
@@ -122,7 +128,8 @@ provider API key explicitly allowed by the operator.
 No network exposure by default: the daemon serves only its private Unix socket until an
 operator configures the HTTP door (--http-bind/--http-port), which binds solely to a verified
 Tailscale address, requires a bearer credential scoped to the http transport in the registry,
-and authenticates every request before routing. No public proxy or Tailscale Funnel, no
+and authenticates every request before routing. HTTP and local slot IPC have independent
+request budgets, each with a burst of 64 and a refill of 32 requests per second. No public proxy or Tailscale Funnel, no
 forwarded-header trust, no durable execution, no automatic retries or model fallback.
 **Crash containment depends on launch mode.** The production daemon checks that it is in a
 systemd service with control-group cleanup. Delegation-mode bubblewrap workers also use

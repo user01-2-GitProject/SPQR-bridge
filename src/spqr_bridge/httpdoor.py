@@ -178,7 +178,7 @@ class HttpDoor:
                 authority = urlsplit(origin).netloc
                 if not authority or authority.lower() not in self.authorities:
                     return 403, _error("invalid_request", "invalid origin")
-            if not self.owner.take_request():
+            if not self.owner.take_request(http=True):
                 return 429, _error("rate_limited", "bridge request rate exceeded; wait before retrying")
             token = self._bearer(headers)
             auth = None

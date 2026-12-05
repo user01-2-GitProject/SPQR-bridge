@@ -4,7 +4,9 @@
 
 [server]
 state_dir = "/ABSOLUTE/PATH/TO/SPQR/.state"   # one live server per state_dir (exclusive lock)
-allowed_roots = ["/ABSOLUTE/PATH/TO/SPQR"]    # launch-cwd allowlist; NOT an OS sandbox
+# Use a worker area separate from the running bridge, config, Python environment,
+# enabled executables, registry, socket directory and state.
+allowed_roots = ["/ABSOLUTE/PATH/TO/SPQR/workspaces"]
 max_concurrency = 2
 max_pending = 8
 default_timeout_seconds = 600

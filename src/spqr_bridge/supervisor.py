@@ -22,11 +22,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from . import delegation_ipc
 from .adapters import Invocation, build_invocation, is_usage_exhausted, parse_output
 from .config import MAX_DELEGATION_LEVEL, AgentConfig, BridgeConfig
+from .confinement import confined_env
 from .envpolicy import DEPTH_VAR, MAX_DEPTH, build_env, current_depth, scrub
 from .natives import PREPARE_TIMEOUT, OmpNatives
-from .paths import PathPolicyError, PinnedDir, check_pinned, pin_workspace
+from .paths import PathPolicyError, PinnedDir, check_pinned, check_runtime_workspace, pin_workspace
 from .procs import ProcResult, ProcSpec, run_group
 from .registry import AuthContext
 from .store import TERMINAL, Store
@@ -178,7 +180,9 @@ async def _until_stop(aw, stop: asyncio.Event) -> bool:
 
 class Supervisor:
     def __init__(self, cfg: BridgeConfig, store: Store):
+        cfg.check_runtime_roots()
         self.cfg, self.s, self.store = cfg, cfg.server, store
+        self.runtime_paths = cfg.runtime_paths()
         self._sem = asyncio.Semaphore(self.s.max_concurrency)
         self._lease = _Lease()
         self._jobs: dict[str, _Job] = {}  # active jobs only; removed by the runner after terminal persistence
@@ -254,6 +258,10 @@ class Supervisor:
         handed_off = False
         try:
             ws = pinned.path
+            try:
+                check_runtime_workspace(ws, self.runtime_paths + self.cfg.runtime_paths())
+            except PathPolicyError as e:
+                raise BridgeError("workspace_denied", str(e)) from None
             try:
                 inv = build_invocation(agent, task, context, ws, access)
             except ValueError as e:
@@ -363,19 +371,22 @@ class Supervisor:
         confined = self.s.delegation and job.agent.adapter != "command"
         try:
             if confined:
-                from .confinement import confined_env
-
                 path = None
                 if (self.job_dispatch is not None and job.agent.adapter in ("codex", "omp")
                         and job.level < min(MAX_DELEGATION_LEVEL, self.s.delegation_max_level)):
-                    from .delegation_ipc import open_endpoint
 
                     async def dispatch(credential, tool, arguments):
                         return await self.job_dispatch(job.tid, credential, tool, arguments)
 
                     path = tmp / "bridge.sock"
-                    endpoint = await open_endpoint(path, dispatch)
+                    endpoint = await delegation_ipc.open_endpoint(path, dispatch)
                     token = "spqr_job_" + secrets.token_urlsafe(32)
+            try:
+                check_pinned(job.ws, self.s.allowed_roots, [self.s.state_dir])
+                check_runtime_workspace(job.ws.path, self.runtime_paths + self.cfg.runtime_paths())
+            except PathPolicyError as e:
+                return ProcResult("spawn_failed", error=str(e)), None
+            if confined:
                 task, context = job.worker_input
                 inv = build_invocation(job.agent, task, context, job.ws.path,
                                        "write" if job.write else "read_only",
@@ -427,6 +438,7 @@ class Supervisor:
     async def _execute(self, job: _Job, tmp: Path) -> tuple[str, dict]:
         try:
             check_pinned(job.ws, self.s.allowed_roots, [self.s.state_dir])
+            check_runtime_workspace(job.ws.path, self.runtime_paths + self.cfg.runtime_paths())
         except PathPolicyError as e:
             msg = str(e)
             return "failed", {"error": msg if msg.startswith("workspace_changed") else f"workspace_changed: {msg}"}

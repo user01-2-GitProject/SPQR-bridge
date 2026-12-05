@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .config import AgentConfig
 from .envpolicy import BASE_ALLOW, JOB_TOKEN, build_env
+from .paths import paths_overlap
 
 BWRAP = Path("/usr/bin/bwrap")
 JOB_SOCKET = Path("/run/spqr-job/socket")
@@ -16,10 +17,38 @@ MCP_NAME = "spqr-bridge"
 OMP_OVERLAY = "/run/spqr-omp-config.json"
 PRIVATE_HOME = Path("/run/spqr-home")
 
+_KEYRING_FILTER = r"""
+def deny_keyring_syscalls():
+    seccomp = ctypes.CDLL("libseccomp.so.2")
+    seccomp.seccomp_init.argtypes = (ctypes.c_uint32,)
+    seccomp.seccomp_init.restype = ctypes.c_void_p
+    seccomp.seccomp_syscall_resolve_name.argtypes = (ctypes.c_char_p,)
+    seccomp.seccomp_rule_add.argtypes = (
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint,
+    )
+    seccomp.seccomp_load.argtypes = (ctypes.c_void_p,)
+    seccomp.seccomp_release.argtypes = (ctypes.c_void_p,)
+    seccomp.seccomp_release.restype = None
+    context = seccomp.seccomp_init(0x7fff0000)  # SCMP_ACT_ALLOW
+    if not context:
+        raise RuntimeError("confinement unavailable: seccomp initialization failed")
+    try:
+        deny = 0x00050000 | errno.EPERM  # SCMP_ACT_ERRNO(EPERM)
+        for name in (b"keyctl", b"add_key", b"request_key"):
+            number = seccomp.seccomp_syscall_resolve_name(name)
+            if number < 0 or seccomp.seccomp_rule_add(context, deny, number, 0) != 0:
+                raise RuntimeError("confinement unavailable: seccomp keyring rule failed")
+        if seccomp.seccomp_load(context) != 0:
+            raise RuntimeError("confinement unavailable: seccomp load failed")
+    finally:
+        seccomp.seccomp_release(context)
+"""
+
 # Run from the system interpreter in isolated mode, before loading any worker code.
 # Landlock ABI 9 restricts even pathname Unix sockets accidentally exposed by a mount.
 _BOOTSTRAP = r"""
 import ctypes
+import errno
 import json
 import os
 import platform
@@ -66,6 +95,9 @@ checked(system.prctl(38, 1, 0, 0, 0))  # PR_SET_NO_NEW_PRIVS
 checked(system.syscall(446, fd, 0))
 os.close(fd)
 
+""" + _KEYRING_FILTER + r"""
+deny_keyring_syscalls()
+
 os.umask(0o077)
 Path(os.environ["CODEX_HOME"]).mkdir(parents=True, exist_ok=True)
 configuration = sys.argv[1]
@@ -92,10 +124,6 @@ _SYSTEM_PATHS = (
     "/etc/ssl/certs", "/etc/ssl/cert.pem", "/etc/ssl/openssl.cnf", "/etc/ca-certificates", "/etc/pki",
 )
 _RESERVED = tuple(map(Path, ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc", "/dev", "/run", "/sys")))
-
-
-def _overlap(left: Path, right: Path) -> bool:
-    return left.is_relative_to(right) or right.is_relative_to(left)
 
 
 def confined_env(tmp: Path, passthrough: list[str], token: str | None = None) -> dict[str, str]:
@@ -129,7 +157,7 @@ def confinement_argv(agent: AgentConfig, workspace: Path, access: str,
     xdg_config = Path(os.environ.get("XDG_CONFIG_HOME", str(home / ".config")))
     protected = tuple(p.resolve() for p in (*protected, home / ".config/spqr", xdg_config / "spqr",
                                            home / ".ssh", home / ".gnupg", *agent.sandbox_hide))
-    if workspace == Path("/tmp") or any(_overlap(workspace, p) for p in (*protected, *_RESERVED)):
+    if workspace == Path("/tmp") or any(paths_overlap(workspace, p) for p in (*protected, *_RESERVED)):
         raise ValueError("workspace overlaps a protected confinement path")
     for name in ("DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS"):
         if any(address.startswith(("tcp:", "nonce-tcp:"))
@@ -139,14 +167,15 @@ def confinement_argv(agent: AgentConfig, workspace: Path, access: str,
     args = [str(BWRAP), "--unshare-all", "--unshare-user", "--share-net", "--die-with-parent", "--new-session",
             "--cap-drop", "ALL", "--proc", "/proc", "--dev", "/dev",
             "--tmpfs", "/tmp", "--tmpfs", "/run",
-            "--dir", str(PRIVATE_HOME), "--perms", "0700", "--dir", "/run/spqr-runtime",
-            "--dir", "/run/spqr-seed"]
+            "--perms", "0700", "--dir", str(PRIVATE_HOME),
+            "--perms", "0700", "--dir", "/run/spqr-runtime",
+            "--perms", "0700", "--dir", "/run/spqr-seed"]
 
     def bind(source: Path, dest: Path | str, *, optional: bool = False) -> None:
         if optional and not source.exists():
             return
         real = source.resolve(strict=True)
-        if any(_overlap(real, path) for path in protected):
+        if any(paths_overlap(real, path) for path in protected):
             raise ValueError("worker runtime overlaps a protected confinement path")
         args.extend(("--ro-bind", str(real), str(dest)))
 

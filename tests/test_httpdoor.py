@@ -186,3 +186,21 @@ async def test_http_forwarder_rejects_stdio_only_credential(door):
     fwd = HttpForwarder(f"http://127.0.0.1:{port}", TOKENS["iggy"].encode())
     with pytest.raises(ForwardError):
         await fwd.authenticate()
+
+
+async def test_http_flood_leaves_local_rate_budget_available(env_setup, monkeypatch):
+    cfg_text, ws, _, tmp = env_setup
+    cfg = tmp / "bridge.toml"
+    cfg.write_text(cfg_text())
+    owner = SharedOwner(load_config(cfg), tmp / "registry.toml", tmp / "bridge.sock")
+    instance = HttpDoor(owner, "127.0.0.1", 8765)
+    take_request = owner.take_request
+    monkeypatch.setattr(owner, "take_request", lambda **kwargs: take_request(100, **kwargs))
+    for expected in [401] * 64 + [429]:
+        reader = asyncio.StreamReader()
+        reader.feed_data(post(8765, {}))
+        reader.feed_eof()
+        status, _ = await instance._serve(reader)
+        assert status == expected
+    assert sum(owner.take_request() for _ in range(65)) == 64
+    assert sum(take_request(101, http=True) for _ in range(33)) == 32

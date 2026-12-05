@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import re
+import sys
+import sysconfig
 import tomllib
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator, model_validator
+
+from .paths import paths_overlap
 
 ADAPTERS = ("claude", "codex", "omp", "command")
 MAX_DELEGATION_LEVEL = 3
@@ -131,6 +135,48 @@ class AgentConfig(_Strict):
 class BridgeConfig(_Strict):
     server: ServerConfig
     agents: dict[str, AgentConfig] = Field(default_factory=dict)
+    _config_path: Path | None = PrivateAttr(default=None)
+
+    def runtime_paths(self) -> tuple[Path, ...]:
+        paths = [Path(__file__).absolute().parent, Path(sysconfig.get_path("purelib")),
+                 Path(sysconfig.get_path("platlib"))]
+        if sys.prefix != sys.base_prefix:
+            paths.append(Path(sys.prefix))
+        if self._config_path is not None:
+            paths.append(self._config_path)
+        for agent in self.agents.values():
+            if agent.enabled:
+                paths.append(agent.binary)
+                if agent.sandbox is not None:
+                    paths.append(agent.sandbox)
+        # Protect both a configured name (including symlink components) and its target.
+        protected = set()
+        links = set()
+
+        def resolved(path: Path) -> Path:
+            current = Path(path.anchor)
+            for component in path.parts[1:]:
+                current /= component
+                if current.is_symlink():
+                    if current not in links:
+                        links.add(current)
+                        resolved(current.parent / current.readlink())
+                    current = current.resolve()
+                elif component == "..":
+                    current = current.parent.parent
+            return current
+
+        for path in paths:
+            protected.add(resolved(path))
+        return tuple(sorted(protected | links))
+
+    def check_runtime_roots(self) -> None:
+        paths = self.runtime_paths()
+        for root in self.server.allowed_roots:
+            real_root = root.resolve()
+            for path in paths:
+                if paths_overlap(real_root, path):
+                    raise ConfigError(f"allowed root {root} overlaps protected bridge runtime path {path}")
 
     @field_validator("agents")
     @classmethod
@@ -142,12 +188,15 @@ class BridgeConfig(_Strict):
 
 
 def load_config(path: str | Path) -> BridgeConfig:
-    p = Path(path)
+    p = Path(path).absolute()
     try:
         data = tomllib.loads(p.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as e:
         raise ConfigError(f"cannot read config {p}: {e}") from None
     try:
-        return BridgeConfig.model_validate(data)
+        cfg = BridgeConfig.model_validate(data)
     except ValidationError as e:
         raise ConfigError(str(e)) from None
+    cfg._config_path = p
+    cfg.check_runtime_roots()
+    return cfg
