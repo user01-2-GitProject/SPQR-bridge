@@ -6,7 +6,10 @@ re-checks the caller's credential is still listed. See DESIGN-V2.md, Amendment A
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
+import math
 import re
 import time
 from datetime import datetime, timezone
@@ -14,8 +17,9 @@ from pathlib import Path
 from typing import Any
 
 from .capabilities import CAPABILITIES, LIMITATIONS
+from .paths import PathPolicyError, check_pinned
 from .registry import AuthContext, Registry, RegistryError, load_registry, principal_valid
-from .supervisor import BridgeError, Replay, Supervisor
+from .supervisor import MAX_TREE_JOBS, BridgeError, Replay, Supervisor, _Job
 
 FAILURE_CAP = 3        # Decision 6 band 3–5: Jimmy's standing "stuck after 3 tries, stop"
 DEFAULT_ROUNDS = 5     # Decision 6 band 5–10: grants may raise to 10
@@ -38,9 +42,11 @@ def _within(ws: Path, roots: list[Path]) -> bool:
 
 
 class PrincipalGate:
-    def __init__(self, sup: Supervisor, registry_path: str | Path, auth: AuthContext):
+    def __init__(self, sup: Supervisor, registry_path: str | Path, auth: AuthContext,
+                 parent: _Job | None = None):
         self.sup, self.store, self.path, self.auth = sup, sup.store, Path(registry_path), auth
         self.pid = auth.principal_id
+        self.parent = parent
         self.protected = self.path.resolve()  # no job workspace may contain the registry
         sup.classify_usage = True
 
@@ -48,7 +54,7 @@ class PrincipalGate:
     def _registry(self) -> tuple[Registry, Any]:
         try:
             reg = load_registry(self.path)
-        except RegistryError:
+        except (RegistryError, OSError, RuntimeError):
             raise _auth_error() from None
         p = principal_valid(reg, self.pid, self.auth.credential_digest, self.auth.transport)
         if p is None:
@@ -97,19 +103,52 @@ class PrincipalGate:
         if access == "write" and scope["access"] != "write":
             raise BridgeError("access_denied", "write access not granted for this job")
         if ws is not None:
-            w = Path(ws).resolve()
+            try:
+                w = Path(ws).resolve()
+            except (OSError, ValueError, RuntimeError):
+                raise BridgeError("workspace_denied", "workspace not within this job's scope") from None
             if not _within(w, [Path(r) for r in scope["roots"]]) or _within(self.protected, [w]):
                 raise BridgeError("workspace_denied", "workspace not within this job's scope")
 
     async def _start(self, agent_id, task, context, workspace, access, timeout_seconds, idempotency_key,
                      grant_id) -> dict:
         reg, p = self._registry()
-        scope = self._scope(reg, p, grant_id)
+        parent = self.parent
+        root = None
+        receipt_owner = self.pid
+        requested_timeout = timeout_seconds
+        if parent is not None:
+            parent_row = self.sup._row(parent.tid)
+            root = self.sup._row(parent_row["root_task_id"])
+            if grant_id is not None and grant_id != parent_row["grant_id"]:
+                raise _grant_error()
+            grant_id = parent_row["grant_id"]
+            receipt_owner = f"job:{parent.tid}"
+            remaining = math.floor(parent.deadline - asyncio.get_running_loop().time())
+            if remaining < 1 or (timeout_seconds is not None and timeout_seconds > remaining):
+                raise BridgeError("timeout_denied", "child timeout must fit within the parent's remaining time")
+            if timeout_seconds is None:
+                timeout_seconds = min(remaining, self.sup.s.default_timeout_seconds)
+        current_scope = self._scope(reg, p, grant_id)
+        scope = current_scope
+        if parent is not None:
+            ceiling = json.loads(parent_row["scope_json"])
+            scope = dict(current_scope,
+                         agents=[a for a in current_scope["agents"] if a in ceiling["agents"]],
+                         roots=[parent_row["workspace"]],
+                         max_rounds=min(current_scope["max_rounds"], ceiling["max_rounds"]))
+            if not parent.write:
+                scope["access"] = "read_only"
         # checked before pinning too, so probing outside scope cannot tell which paths exist
-        self._allowed(scope, agent_id, access, workspace if isinstance(workspace, str) and
-                      workspace.startswith("/") else None)
+        absolute_workspace = workspace if isinstance(workspace, str) and workspace.startswith("/") else None
+        self._allowed(scope, agent_id, access, absolute_workspace)
+        if parent is not None:
+            self._allowed(current_scope, agent_id, access, absolute_workspace)
         if idempotency_key is not None and not (isinstance(idempotency_key, str) and 1 <= len(idempotency_key) <= 128):
             raise BridgeError("invalid_idempotency_key", "key must be 1..128 chars")
+        receipt_key = idempotency_key
+        if parent is not None and idempotency_key is not None:
+            receipt_key = hashlib.sha256(idempotency_key.encode()).hexdigest()
         cleared = reg.usage_cleared.get(agent_id)
         cleared_ts = cleared.timestamp() if cleared else 0.0
 
@@ -117,26 +156,47 @@ class PrincipalGate:
 
         def admit(req_hash: str, ws: str) -> dict:
             self._allowed(scope, agent_id, access, ws)
+            if parent is not None:
+                self._allowed(current_scope, agent_id, access, ws)
+                try:
+                    check_pinned(parent.ws, self.sup.s.allowed_roots, [self.sup.s.state_dir])
+                except PathPolicyError:
+                    raise BridgeError("workspace_changed", "parent workspace moved") from None
             pinned["ws"] = ws
-            if idempotency_key is not None:
-                prior = self.store.receipt(self.pid, idempotency_key)
+            if receipt_key is not None:
+                prior = self.store.receipt(receipt_owner, receipt_key)
                 if prior:
                     if prior["request_hash"] != req_hash:
                         raise BridgeError("idempotency_conflict", "key already used for a different request")
                     raise Replay(self._replay(prior["task_id"]))
             if self.store.usage_stopped(agent_id, cleared_ts):
                 raise BridgeError("usage_stopped", f"{agent_id!r} stopped on usage; waiting for Jimmy to clear it")
-            self._check_loop(scope, agent_id, ws)
-            return {"principal_id": self.pid, "grant_id": scope["grant_id"], "receipt_key": idempotency_key,
-                    "scope_json": json.dumps(scope, sort_keys=True)}
+            if root is not None:
+                if self.store.tree_usage_exhausted(root["task_id"]):
+                    raise BridgeError("usage_stopped", "a job in this tree exhausted usage")
+                if self.store.tree_size(root["task_id"]) >= MAX_TREE_JOBS:
+                    raise BridgeError("tree_cap_reached", "delegation tree job limit reached")
+            self._check_loop(scope, root["agent_id"] if root else agent_id, root["workspace"] if root else ws)
+            return {"principal_id": self.pid, "grant_id": scope["grant_id"], "receipt_key": receipt_key,
+                    "receipt_owner": receipt_owner, "scope_json": json.dumps(scope, sort_keys=True)}
 
         def prelaunch() -> None:  # same checks as admission, against the registry as it is now
             reg2, p2 = self._registry()
             self._allowed(self._scope(reg2, p2, grant_id), agent_id, access, pinned["ws"])
+            if parent is not None:
+                try:
+                    check_pinned(parent.ws, self.sup.s.allowed_roots, [self.sup.s.state_dir])
+                except PathPolicyError:
+                    raise BridgeError("workspace_changed", "parent workspace moved") from None
+            if self.sup.s.delegation:
+                cleared2 = reg2.usage_cleared.get(agent_id)
+                if self.store.usage_stopped(agent_id, cleared2.timestamp() if cleared2 else 0.0):
+                    raise BridgeError("usage_stopped", "agent stopped on usage")
 
         try:
             row = await self.sup.start(agent_id, task, context, workspace, access, timeout_seconds,
-                                       None, admit=admit, prelaunch=prelaunch)
+                                       None, admit=admit, prelaunch=prelaunch, parent=parent, origin=self.auth,
+                                       hash_timeout=requested_timeout if parent is not None else timeout_seconds)
         except Replay as r:
             return r.view
         return self._owned_view(row["task_id"])
@@ -147,6 +207,8 @@ class PrincipalGate:
         if len(jobs) >= scope["max_rounds"]:
             raise BridgeError("round_cap_reached", f"{scope['max_rounds']} rounds used; ask Jimmy for a new grant")
         finished = [j for j in jobs if j["state"] not in ("queued", "running")]
+        if self.sup.s.delegation:
+            finished.sort(key=lambda j: j["finished_at"] or 0, reverse=True)
         streak = 0
         for j in finished:
             if j["state"] != "succeeded" and j["state"] not in FAILURES:
@@ -171,7 +233,8 @@ class PrincipalGate:
 
     def _owned_row(self, task_id: str) -> dict:
         row = self.store.get(task_id) if isinstance(task_id, str) and _TASK_ID.match(task_id) else None
-        if row is None or row.get("principal_id") != self.pid:
+        if (row is None or row.get("principal_id") != self.pid
+                or (self.parent is not None and row.get("parent_task_id") != self.parent.tid)):
             raise BridgeError("unknown_task", "no such task_id")  # foreign and missing look the same
         return row
 
@@ -206,18 +269,27 @@ class PrincipalGate:
         return await self._audited("cancel_task", task_id, run)
 
     def list_agents(self) -> dict:
-        _, p = self._registry()
+        reg, p = self._registry()
+        allowed = p.agents
+        write = p.allow_write
+        if self.parent is not None:
+            row = self.sup._row(self.parent.tid)
+            latest = self._scope(reg, p, row["grant_id"])
+            frozen = json.loads(row["scope_json"])
+            allowed = [a for a in frozen["agents"] if a in latest["agents"]]
+            write = self.parent.write and latest["access"] == "write"
         agents = []
-        for aid in p.agents:
+        for aid in allowed:
             a = self.sup.cfg.agents.get(aid)
             if a is None:
                 continue
             agents.append({"id": aid, "adapter": a.adapter, "enabled": a.enabled,
                            "access_modes": ["read_only"],  # without a grant
-                           "write_possible_with_grant": a.allow_write and p.allow_write,
+                           "write_possible_with_grant": a.allow_write and write,
                            "description": a.description,
                            "capabilities": CAPABILITIES[a.adapter],
                            "limitations": list(LIMITATIONS[a.adapter])})
         self._audit("list_agents", "ok")
         return {"agents": agents, "max_timeout_seconds": self.sup.s.max_timeout_seconds,
-                "note": "write and wider scope need a grant from Jimmy (pass grant_id)"}
+                "note": ("child work inherits this job's grant, workspace and remaining time"
+                         if self.parent else "write and wider scope need a grant from Jimmy (pass grant_id)")}

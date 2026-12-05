@@ -4,8 +4,8 @@ Production starts require a verified systemd user service with control-group cle
 The public SharedOwner context is also used by fake-agent tests in isolated state.
 The HTTP door (httpdoor.py) starts only when --http-bind/--http-port are given,
 binds only to a verified Tailscale address, and stays dark until a principal's
-registry entry allows the http transport. Hostile-worker confinement remains a
-separate rollout gate.
+registry entry allows the http transport. Worker confinement is enabled by the
+daemon's opt-in delegation setting.
 """
 from __future__ import annotations
 
@@ -103,6 +103,7 @@ class SharedOwner:
         self.http_port = http_port
         self.http_names = tuple(http_names)
         self.http_server = None
+        self.closing = False
         self.sup: Supervisor | None = None
         self.server = None
         self.connections: set[asyncio.Task] = set()
@@ -147,6 +148,8 @@ class SharedOwner:
             raise RuntimeError("another bridge owner holds this socket path") from None
         try:
             self.sup = Supervisor(self.cfg, Store(self.cfg.server.state_dir))
+            self.sup.job_dispatch = self.dispatch_job
+            self.sup.worker_protected = tuple(protected)
         except BaseException:
             await self.__aexit__(None, None, None)
             raise
@@ -187,6 +190,7 @@ class SharedOwner:
         return self
 
     async def __aexit__(self, *_):
+        self.closing = True
         if self.http_server is not None:
             await self.http_server.close()
             self.http_server = None
@@ -266,6 +270,8 @@ class SharedOwner:
                 self.connections.discard(task)
 
     async def dispatch(self, request: object, transport: str = "stdio") -> dict:
+        if self.closing:
+            return _error("shutting_down", "bridge is shutting down")
         if (not isinstance(request, dict) or set(request) - {"token", "tool", "arguments", "principal_id"}
                 or not isinstance(request.get("token"), str) or len(request["token"]) > 4096):
             return _error("invalid_request", "invalid request")
@@ -301,6 +307,34 @@ class SharedOwner:
                 result = await gate.cancel(Cancel.model_validate(args).task_id)
             else:
                 return _error("unknown_tool", "unknown bridge tool")
+            return {"ok": True, "result": result}
+        except ValidationError:
+            return _error("invalid_arguments", "invalid tool arguments")
+        except BridgeError as error:
+            return _error(error.code, str(error))
+
+    async def dispatch_job(self, task_id: str, token: str, tool: str, args: dict) -> dict:
+        if self.closing or not self.cfg.server.delegation:
+            return _error("unauthenticated", "authentication required")
+        try:
+            job = self.sup.authenticate_job(task_id, token)
+            gate = PrincipalGate(self.sup, self.registry, job.origin, parent=job)
+            if tool in ("hello", "check"):
+                _Arguments.model_validate(args)
+                result = {"principal_id": "job"}
+            elif tool == "list_agents":
+                _Arguments.model_validate(args)
+                result = gate.list_agents()
+            elif tool == "start_task":
+                result = await gate.start(**Start.model_validate(args).model_dump())
+            elif tool == "get_task":
+                arg = Get.model_validate(args)
+                result = await gate.wait(arg.task_id, arg.wait_seconds)
+            elif tool == "cancel_task":
+                result = await gate.cancel(Cancel.model_validate(args).task_id)
+            else:
+                return _error("unknown_tool", "unknown bridge tool")
+            self.sup.authenticate_job(task_id, token)
             return {"ok": True, "result": result}
         except ValidationError:
             return _error("invalid_arguments", "invalid tool arguments")

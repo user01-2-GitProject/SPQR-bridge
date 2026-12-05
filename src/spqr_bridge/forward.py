@@ -38,6 +38,11 @@ INSTRUCTIONS = (
     "report to Jimmy. Remember to read and write in the Library, within the task's permissions. "
     "Verify returned work independently."
 )
+JOB_INSTRUCTIONS = (
+    "Delegate within this job's workspace, agent and time limits. Your child inherits this job's grant. "
+    "Write requires a write parent. Poll get_task with wait_seconds up to 10. "
+    "Usage exhaustion and loop caps stop the tree. Verify returned work independently."
+)
 
 
 class ForwardError(ValueError):
@@ -135,7 +140,7 @@ class Forwarder:
         return await self._request(tool, arguments)
 
 
-def build_forward_server(forwarder: Forwarder) -> MCPServer:
+def build_forward_server(forwarder: Forwarder, *, job_scoped: bool = False) -> MCPServer:
     async def authenticate_method(ctx, call_next):
         # SDK middleware wraps initialize, discovery, unknown methods and notifications,
         # before validation or handler lookup. Check again before releasing any result.
@@ -150,11 +155,12 @@ def build_forward_server(forwarder: Forwarder) -> MCPServer:
             except ForwardError as exc:
                 # Withhold the result only on a real credential failure. A transient error
                 # (rate limit, restart) must not hide work already admitted, e.g. a task_id.
-                if str(exc).startswith("unauthenticated"):
+                if job_scoped or str(exc).startswith("unauthenticated"):
                     raise MCPError(code=-32001, message="authentication required") from None
         return result
 
-    mcp = MCPServer("spqr-bridge", version=__version__, instructions=INSTRUCTIONS,
+    mcp = MCPServer("spqr-bridge", version=__version__,
+                    instructions=JOB_INSTRUCTIONS if job_scoped else INSTRUCTIONS,
                     middleware=[authenticate_method])
 
     async def call(tool: str, args: dict) -> dict[str, Any]:
@@ -179,7 +185,7 @@ def build_forward_server(forwarder: Forwarder) -> MCPServer:
         idempotency_key: Annotated[str | None, Field(max_length=128)] = None,
         grant_id: Annotated[str | None, Field(max_length=32)] = None,
     ) -> dict[str, Any]:
-        """Queue bounded work; Jimmy must issue a grant for write access."""
+        """Queue bounded work within the current grant and access limits."""
         return await call("start_task", {"agent_id": agent_id, "task": task, "workspace": workspace,
                                         "context": context, "access": access, "timeout_seconds": timeout_seconds,
                                         "idempotency_key": idempotency_key, "grant_id": grant_id})

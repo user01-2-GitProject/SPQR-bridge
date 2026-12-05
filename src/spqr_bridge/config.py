@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 ADAPTERS = ("claude", "codex", "omp", "command")
+MAX_DELEGATION_LEVEL = 3
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 _AGENT_ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
@@ -25,6 +26,8 @@ class _Strict(BaseModel):
 class ServerConfig(_Strict):
     state_dir: Path
     allowed_roots: list[Path] = Field(min_length=1)
+    delegation: bool = Field(default=False, strict=True)
+    delegation_max_level: int = Field(default=MAX_DELEGATION_LEVEL, strict=True, ge=1, le=MAX_DELEGATION_LEVEL)
     max_concurrency: int = Field(default=2, ge=1, le=8)
     max_pending: int = Field(default=8, ge=1, le=64)
     default_timeout_seconds: int = Field(default=600, ge=1)

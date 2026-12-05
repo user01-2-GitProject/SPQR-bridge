@@ -12,11 +12,14 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .confinement import MCP_NAME, OMP_OVERLAY, confinement_argv, mcp_argv
 from .config import AgentConfig
-from .envpolicy import scrub
+from .envpolicy import JOB_TOKEN, scrub
 
 CLAUDE_READ_TOOLS = "Read,Grep,Glob"
 CLAUDE_WRITE_TOOLS = "Read,Grep,Glob,Edit,Write"
+OMP_READ_TOOLS = "read,bash,grep,glob,todo"
+OMP_WRITE_TOOLS = OMP_READ_TOOLS + ",edit,write,ast_edit"
 EMPTY_MCP = '{"mcpServers":{}}'
 
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
@@ -103,11 +106,14 @@ def omp_sandbox_argv(agent: AgentConfig, workspace: Path, access: str) -> list[s
 
 
 def build_invocation(agent: AgentConfig, task: str, context: str | None, workspace: Path,
-                     access: str) -> Invocation:
+                     access: str, *, delegation: bool = False, bridge_socket: Path | None = None,
+                     protected: tuple[Path, ...] = ()) -> Invocation:
     if access not in ("read_only", "write"):
         raise ValueError("access must be read_only or write")
     if access == "write" and not agent.allow_write:
         raise ValueError("write access is not permitted for this agent by server policy")
+    if bridge_socket is not None and (not delegation or agent.adapter not in ("codex", "omp")):
+        raise ValueError("this adapter has no delegation connection")
     b = str(agent.binary)
     stdin = compose_prompt(task, context)
     if agent.adapter == "claude":
@@ -124,6 +130,12 @@ def build_invocation(agent: AgentConfig, task: str, context: str | None, workspa
         argv = [b, "exec", "--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
                 "--sandbox", "workspace-write" if access == "write" else "read-only",
                 "-C", str(workspace), "-"]
+        if bridge_socket is not None:
+            command, *args = mcp_argv()
+            server = f"mcp_servers.{MCP_NAME}"
+            argv[-1:-1] = ["-c", f"{server}.command={json.dumps(command)}",
+                           "-c", f"{server}.args={json.dumps(args)}",
+                           "-c", f"{server}.env_vars={json.dumps([JOB_TOKEN])}"]
     elif agent.adapter == "omp":
         if access == "write" and agent.sandbox is None:
             raise ValueError("omp has no enforced file restriction; write is unsupported")
@@ -134,7 +146,13 @@ def build_invocation(agent: AgentConfig, task: str, context: str | None, workspa
             argv += ["--model", agent.model]
         if access == "write":
             argv += ["--approval-mode", "yolo"]  # the sandbox, not omp's prompts, is the boundary
-        if agent.sandbox is not None:
+        if delegation:
+            argv += ["--config", OMP_OVERLAY, "--no-session", "--no-extensions", "--no-skills"]
+            if bridge_socket is None:
+                argv += ["--no-tools", "--tools", OMP_WRITE_TOOLS if access == "write" else OMP_READ_TOOLS]
+            else:
+                argv += ["--only-mcp", MCP_NAME]
+        elif agent.sandbox is not None:
             argv = omp_sandbox_argv(agent, workspace, access) + argv
     elif agent.adapter == "command":
         if access == "write":
@@ -142,6 +160,9 @@ def build_invocation(agent: AgentConfig, task: str, context: str | None, workspa
         argv = [b, *agent.argv]
     else:  # pragma: no cover - config validation prevents this
         raise ValueError("unknown adapter")
+    if delegation and agent.adapter != "command":
+        argv[0] = "/run/spqr-bin/" + agent.binary.name
+        argv = confinement_argv(agent, workspace, access, bridge_socket, protected) + argv
     return Invocation(argv=argv, stdin=stdin)
 
 
