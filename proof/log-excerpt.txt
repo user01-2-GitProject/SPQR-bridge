@@ -1,0 +1,64 @@
+SPQR-BRIDGE — LOG EXCERPT (one complete round trip, plus live status)
+Pulled 2026-12-08 ~01:30 EST from the bridge daemon's own job database.
+No credentials appear in this excerpt (token files live elsewhere and were not read).
+
+SOURCE: Rig, /home/jimmy/Projects/SPQR/bridge/.state/jobs.sqlite3
+        tables: jobs, audit_events (the daemon's own records, not a reconstruction)
+
+======================================================================
+1) THE ROUND TRIP — one agent tasks another through the bridge
+======================================================================
+AUDIT TRAIL (audit_events):
+  seq 78401 | 2026-12-07 17:09:17 | principal=claude-code | tool=start_task | outcome=admitted | agent=codex | task=t_2ff627ddfbd983ea
+  seq 78406 | 2026-12-07 17:09:26 | principal=claude-code | tool=get_task    | outcome=ok       | task=t_2ff627ddfbd983ea
+
+JOB RECORD (jobs):
+  task_id     t_2ff627ddfbd983ea
+  principal   claude-code          (the agent asking)
+  agent       codex                (the agent tasked)
+  workspace   /home/jimmy/neon/spqr/codex-security
+  access      read_only            (bounded scope, set at task time)
+  timeout_s   1500
+  created     2026-12-07 17:09:17
+  finished    2026-12-07 17:10:49   (92.6 seconds)
+  state       succeeded
+  return_code 0
+  result      5,863 characters of result text, beginning:
+    "I reviewed the 64 `Website/app/api` route files, their shared
+     authorization helpers, and the Expo release configuration. The
+     worktree was unchanged. No live services were contacted. ..."
+
+In plain terms: Claude Code handed Codex a bounded, read-only review job
+through the bridge; the bridge admitted it, Codex ran it, and the result
+came back through the bridge in about a minute and a half.
+
+======================================================================
+2) THE WHOLE LEDGER (same database, all jobs ever recorded)
+======================================================================
+  succeeded   78
+  failed      33
+  timed_out   12
+  interrupted  4
+  cancelled    1
+  TOTAL       128 tasks carried by the bridge
+
+======================================================================
+3) STILL ALIVE TONIGHT (audit_events, newest rows at pull time)
+======================================================================
+  seq 78490 | 2026-12-08 01:19:14 | principal=codex | tool=hello | outcome=ok
+  seq 78494 | 2026-12-08 01:21:32 | principal=codex | tool=hello | outcome=ok
+
+  A client was handshaking with the daemon minutes before this excerpt
+  was pulled. The daemon itself runs as a systemd user service
+  (spqr-bridge.service, Rig), restarted 2026-12-07 17:08 after
+  1 day 9 hours 38 minutes of uptime (13.2s CPU consumed in that span).
+
+======================================================================
+WHAT THIS PROVES / DOES NOT PROVE
+======================================================================
+Proves: the bridge daemon runs as a real service; agents authenticate,
+hand bounded tasks to other agents, and get results back; it has carried
+128 tasks; it was live the night of 2026-12-07/08.
+Does NOT prove: anything about the separate SPQR relay (a different
+component, switched off 2026-11-28) — this excerpt is the local bridge
+on the Rig only.
