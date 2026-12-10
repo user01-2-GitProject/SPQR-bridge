@@ -85,13 +85,13 @@ def test_workspace_inside_state_dir_rejected(tmp_path):
         resolve_workspace(str(state / "tmp"), cfg.server.allowed_roots, exclude=[state])
 
 
-def test_omp_write_is_rejected(tmp_path):
+def test_omp_accepts_allow_write(tmp_path):
+    # OMP's read/write split is a tool allowlist, so the registry permits the write mode.
     root = tmp_path / "ws"
     root.mkdir()
     body = BASE.format(state=tmp_path / "st", root=root).replace('adapter = "claude"', 'adapter = "omp"')
     body += "allow_write = true\n"
-    with pytest.raises(ConfigError):
-        load_config(write_cfg(tmp_path, body))
+    assert load_config(write_cfg(tmp_path, body)).agents["claude"].allow_write is True
 
 
 # --- workspace path policy -------------------------------------------------
