@@ -24,31 +24,39 @@ CAPABILITIES = {
               "Read/Grep/Glob, permission-mode dontAsk. write: adds Edit/Write with acceptEdits. Never Bash.",
     "codex": "Codex agent loop via `codex exec --json` with native sandbox read-only or workspace-write; "
              "--ephemeral, --ignore-user-config.",
-    "omp": "Oh-My-Pi agent loop via `omp -p --mode json` (best-effort output parsing).",
+    "omp": "Oh-My-Pi agent loop via `omp -p --mode json`. read_only: --no-tools with read/grep/glob. "
+           "write: adds edit/write. Never bash.",
     "hermes": "Hermes profile worker via `hermes --profile <p> chat --oneshot --query-file - --format stream-json` "
-              "(prompt on stdin, JSONL). Disabled by default: no enforced read-only lock.",
-    "gemini": "Gemini CLI via `gemini -p '' --approval-mode plan --output-format json --skip-trust` "
-              "(plan is the CLI's read-only mode). read_only only.",
-    "droid": "Factory Droid via `droid exec -o json`; read-only is the CLI's default autonomy level. "
-             "read_only only.",
-    "pi": "pi coding agent via `pi --print --mode json --no-session --tools read,grep,find,ls`. read_only only.",
+              "(prompt on stdin, JSONL). No read/write flag: both access modes run the same command.",
+    "gemini": "Gemini CLI via `gemini -p '' --approval-mode <mode> --output-format json --skip-trust`. "
+              "read_only: plan. write: auto_edit (edit tools only; shell still needs approval).",
+    "droid": "Factory Droid via `droid exec -o json`; no --auto is droid's read-only default. "
+             "write: --auto low (file edits in non-system directories).",
+    "pi": "pi coding agent via `pi --print --mode json --no-session --tools <tools>`. "
+          "read_only: read,grep,find,ls. write: adds edit,write (never bash).",
 }
 LIMITATIONS = {
     "claude": ["Enforcement is Claude Code's own permission/tool system; the workspace allowlist only sets cwd "
                "and is not an OS sandbox.", "Read tools may read files outside the workspace if Claude permits."],
     "codex": ["--ignore-user-config ignores ~/.codex/config.toml (model, profiles, MCP servers), so Codex uses its "
               "built-in default model.", "Live provider readiness not verified on this machine."],
-    "omp": ["No enforced file restriction (read_only is prompt-level only); disabled by default.",
-            "JSON output schema not verified; parsing is best-effort."],
-    "hermes": ["No enforced read-only lock: Hermes 1.0.0 has no read-only or permission flag, `-z` explicitly "
-               "bypasses approvals, and the `file` toolset is read+write. Disabled by default.",
+    "omp": ["--no-tools loads only the built-in tools named in --tools: no MCP servers, LSP, "
+            "extensions, custom tools or memory. It is a tool allowlist, not an OS sandbox.",
+            "write depends on OMP's approval mode auto-approving edit/write; its default is yolo.",
+            "JSON output schema not verified; parsing is best-effort. Disabled by default."],
+    "hermes": ["No read/write split: Hermes 1.0.0 has no read-only or permission flag, `-z` bypasses "
+               "approvals, `-t` takes whole toolsets, and the `file` toolset is read+write. read_only and "
+               "write build the same command; the profile's toolset config decides. Disabled by default.",
                "Prompt-on-stdin needs `chat --query-file -`; Hermes 0.19.0 (PyPI `hermes-agent`) has no such flag."],
     "gemini": ["--skip-trust is required: an untrusted cwd silently downgrades --approval-mode plan to default.",
+               "write uses auto_edit: it approves every edit tool call, so path scope comes only from the CLI.",
                "No ephemeral flag: runs are recorded in the local Gemini session history."],
-    "droid": ["Read-only comes from the CLI default autonomy level; the bridge never passes --auto or "
-              "--skip-permissions-unsafe, and passes no per-tool allowlist.",
+    "droid": ["Read-only comes from the CLI default autonomy level; the bridge never passes --auto medium/high "
+              "or --skip-permissions-unsafe.",
+              "write uses --auto low: it allows file changes outside the launch cwd too (non-system directories).",
               "No ephemeral flag: droid sessions persist and are resumable."],
-    "pi": ["Tool allowlist only (read/grep/find/ls); pi has no approval system and no OS sandbox.",
+    "pi": ["Tool allowlist only; pi has no approval system and no OS sandbox.",
+           "write adds edit/write with no path limit.",
            "No terminal result record: the final answer is the last message_end event."],
 }
 PROVIDER_NOTE = "not checked: doctor makes no model/provider request; run the explicit live smoke"
