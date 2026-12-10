@@ -25,6 +25,13 @@ CAPABILITIES = {
     "codex": "Codex agent loop via `codex exec --json` with native sandbox read-only or workspace-write; "
              "--ephemeral, --ignore-user-config.",
     "omp": "Oh-My-Pi agent loop via `omp -p --mode json` (best-effort output parsing).",
+    "hermes": "Hermes profile worker via `hermes --profile <p> chat --oneshot --query-file - --format stream-json` "
+              "(prompt on stdin, JSONL). Disabled by default: no enforced read-only lock.",
+    "gemini": "Gemini CLI via `gemini -p '' --approval-mode plan --output-format json --skip-trust` "
+              "(plan is the CLI's read-only mode). read_only only.",
+    "droid": "Factory Droid via `droid exec -o json`; read-only is the CLI's default autonomy level. "
+             "read_only only.",
+    "pi": "pi coding agent via `pi --print --mode json --no-session --tools read,grep,find,ls`. read_only only.",
 }
 LIMITATIONS = {
     "claude": ["Enforcement is Claude Code's own permission/tool system; the workspace allowlist only sets cwd "
@@ -33,6 +40,16 @@ LIMITATIONS = {
               "built-in default model.", "Live provider readiness not verified on this machine."],
     "omp": ["No enforced file restriction (read_only is prompt-level only); disabled by default.",
             "JSON output schema not verified; parsing is best-effort."],
+    "hermes": ["No enforced read-only lock: Hermes 1.0.0 has no read-only or permission flag, `-z` explicitly "
+               "bypasses approvals, and the `file` toolset is read+write. Disabled by default.",
+               "Prompt-on-stdin needs `chat --query-file -`; Hermes 0.19.0 (PyPI `hermes-agent`) has no such flag."],
+    "gemini": ["--skip-trust is required: an untrusted cwd silently downgrades --approval-mode plan to default.",
+               "No ephemeral flag: runs are recorded in the local Gemini session history."],
+    "droid": ["Read-only comes from the CLI default autonomy level; the bridge never passes --auto or "
+              "--skip-permissions-unsafe, and passes no per-tool allowlist.",
+              "No ephemeral flag: droid sessions persist and are resumable."],
+    "pi": ["Tool allowlist only (read/grep/find/ls); pi has no approval system and no OS sandbox.",
+           "No terminal result record: the final answer is the last message_end event."],
 }
 PROVIDER_NOTE = "not checked: doctor makes no model/provider request; run the explicit live smoke"
 INSTRUCTIONS = (
