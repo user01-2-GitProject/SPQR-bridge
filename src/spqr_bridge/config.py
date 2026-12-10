@@ -7,7 +7,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-ADAPTERS = ("claude", "codex", "omp")
+ADAPTERS = ("claude", "codex", "omp", "hermes", "gemini", "droid", "pi")
+# Adapters with no enforced separation between read and write: allow_write is rejected.
+NO_WRITE_ADAPTERS = frozenset({"omp", "hermes", "gemini", "droid", "pi"})
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 _AGENT_ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
@@ -65,7 +67,7 @@ class ServerConfig(_Strict):
 
 
 class AgentConfig(_Strict):
-    adapter: Literal["claude", "codex", "omp"]
+    adapter: Literal["claude", "codex", "omp", "hermes", "gemini", "droid", "pi"]
     binary: Path
     enabled: bool = False
     allow_write: bool = False
@@ -75,6 +77,8 @@ class AgentConfig(_Strict):
     # Operator-recorded evidence that a live smoke passed; never set by the bridge itself.
     live_verified: bool = False
     description: str = ""
+    # Hermes only: the worker profile each task runs under (optional, ignored by other adapters).
+    profile: str | None = Field(default=None, max_length=64)
 
     @field_validator("binary")
     @classmethod
@@ -92,9 +96,9 @@ class AgentConfig(_Strict):
         return v
 
     @model_validator(mode="after")
-    def _omp_no_write(self) -> "AgentConfig":
-        if self.adapter == "omp" and self.allow_write:
-            raise ValueError("omp has no enforced file restriction; allow_write is not supported")
+    def _no_write_adapter(self) -> "AgentConfig":
+        if self.adapter in NO_WRITE_ADAPTERS and self.allow_write:
+            raise ValueError(f"{self.adapter} has no enforced file restriction; allow_write is not supported")
         return self
 
 
