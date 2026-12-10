@@ -16,9 +16,9 @@ independently installed agent CLIs (Claude Code, Codex, OMP) using their real ag
   idempotency keys, exclusive state-dir lock (`fcntl.flock`).
 - Adapters: Claude (`-p --output-format json`, restricted read tools), Codex
   (`exec --json` with native sandbox, `--ignore-user-config`, ephemeral), OMP (disabled by
-  default; no enforced file restriction), plus Hermes (`chat --oneshot --query-file -`,
-  disabled: no enforced read-only lock), Gemini (`--approval-mode plan`), Droid (`exec`,
-  read-only is its default) and pi (`--print --mode json` with a tool allowlist).
+  default; `--no-tools` with a read or read+write tool allowlist), plus Hermes (`chat --oneshot --query-file -`, disabled: no
+  read/write flag), Gemini (`--approval-mode plan` / `auto_edit`), Droid (`exec`; no `--auto`
+  is read-only) and pi (`--print --mode json` with a read or read+write tool allowlist).
 
 ## Scope (out)
 HTTP listener, A2A, ACP, Redis, Docker, dashboards, automatic retries/fallback, durable
