@@ -26,8 +26,8 @@ claimed for macOS or Windows.
   ancestor after launch. It is not a sandbox.
 - **The allowed root holds the control plane.** The local config's root is the project itself, which
   contains source, config and `.state/`. Refusing the state dir as a cwd is **not** filesystem
-  protection. Writes stay disabled. Before editing is enabled, separate the worker area from
-  the control plane. No guarantee is made beyond the backend's own enforcement.
+  protection. Point `write` tasks at a separate worker area, not at the control plane. No
+  guarantee is made beyond the backend's own enforcement.
 - **Minimal environment.** Only PATH, HOME, USER, LOGNAME, LANG, LC_ALL, TERM, XDG_* plus
   operator-listed variable *names*. Caesar/Hermes API keys are not inherited (tested). TMPDIR is a
   private per-task dir under `<state>/tmp/<task_id>` (0700), removed at task end.
@@ -65,7 +65,11 @@ claimed for macOS or Windows.
 |---|---|---|---|
 | Claude Code | `--restricted`, `--tools`/`--allowedTools Read,Grep,Glob`, `--permission-mode dontAsk`, `--permission-prompts none`, strict empty MCP, no session persistence, turn/budget caps | adds `Edit,Write` with `acceptEdits`; **no Bash** | `allow_write=false` in local config until verified |
 | Codex | `exec --sandbox read-only --ephemeral --ignore-user-config` | `--sandbox workspace-write` | never `danger-full-access`/bypass; no unsandboxed fallback |
-| OMP | prompt-level only | rejected by config validation | disabled by default |
+| OMP | `--no-tools --tools read,grep,glob` | adds `edit,write` to the allowlist | never `bash`; no sandbox; edits need approval mode `write`/`yolo` (default `yolo`) |
+| Hermes | same command as write: Hermes 1.0.0 has no read/write flag | same command as read_only; the profile's toolset config decides | no enforced split; `-t` takes whole toolsets and `file` is read+write |
+| Gemini | `--approval-mode plan --skip-trust` | `--approval-mode auto_edit`: approves edit tools only; shell still needs approval | no path allowlist |
+| Droid | no `--auto`: default autonomy | `--auto low`: file edits in non-system directories, no system changes | never `--auto medium/high` or `--skip-permissions-unsafe` |
+| pi | `--tools read,grep,find,ls` | adds `edit,write` to the tool allowlist | never `bash`; no sandbox |
 
 `doctor` scans each CLI's `--help` text and reports `flags_not_advertised`. This is informational
 only: Claude omits `--max-turns` from its help, yet a live invocation accepted it. Acceptance is
