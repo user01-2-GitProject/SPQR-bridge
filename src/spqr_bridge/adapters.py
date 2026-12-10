@@ -15,6 +15,9 @@ from .envpolicy import scrub
 CLAUDE_READ_TOOLS = "Read,Grep,Glob"
 CLAUDE_WRITE_TOOLS = "Read,Grep,Glob,Edit,Write"
 PI_READ_TOOLS = "read,grep,find,ls"
+PI_WRITE_TOOLS = "read,grep,find,ls,edit,write"  # never bash
+OMP_READ_TOOLS = "read,grep,glob"
+OMP_WRITE_TOOLS = "read,grep,glob,edit,write"  # never bash
 EMPTY_MCP = '{"mcpServers":{}}'
 
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
@@ -31,10 +34,10 @@ REQUIRED_FLAGS = {
                "--permission-mode", "--permission-prompts", "--no-session-persistence",
                "--max-turns", "--output-format"],
     "codex": ["--json", "--ephemeral", "--ignore-user-config", "--sandbox", "--skip-git-repo-check"],
-    "omp": ["--mode"],
+    "omp": ["--print", "--mode", "--tools", "--no-tools"],
     "hermes": ["--query-file", "--oneshot", "--format"],
     "gemini": ["--prompt", "--approval-mode", "--output-format", "--skip-trust"],
-    "droid": ["--output-format"],
+    "droid": ["--output-format", "--auto"],
     "pi": ["--print", "--mode", "--no-session", "--tools"],
 }
 def expected_flags(agent: AgentConfig) -> list[str]:
@@ -95,23 +98,32 @@ def build_invocation(agent: AgentConfig, task: str, context: str | None, workspa
                 "--sandbox", "workspace-write" if access == "write" else "read-only",
                 "-C", str(workspace), "-"]
     elif agent.adapter == "omp":
-        if access == "write":
-            raise ValueError("omp has no enforced file restriction; write is unsupported")
-        argv = [b, "-p", "--mode", "json"]
+        # Verified against `omp --help` (OMP 19.4.11): --no-tools loads only the built-ins named
+        # in --tools (no MCP, LSP, extensions, custom tools or memory); built-in names include
+        # read, grep, glob, edit, write and bash. Bash is never listed.
+        tools = OMP_WRITE_TOOLS if access == "write" else OMP_READ_TOOLS
+        argv = [b, "--no-tools", "--tools", tools, "-p", "--mode", "json"]
     elif agent.adapter == "hermes":
         # Verified against Hermes 1.0.0 help: `chat --query-file -` reads the prompt from stdin,
-        # `--format stream-json` is JSONL. No read-only flag exists, so config rejects write.
+        # `--format stream-json` is JSONL. No permission flag exists: `-t` takes whole toolsets and
+        # its `file` toolset is read+write, so both access modes build the same command.
         argv = [b, *(["--profile", agent.profile] if agent.profile else []),
                 "chat", "--oneshot", "--query-file", "-", "--format", "stream-json", "--source", "tool"]
     elif agent.adapter == "gemini":
         # `-p ""` is appended to stdin, so the task still travels on stdin only. --skip-trust is
         # required: an untrusted cwd silently downgrades --approval-mode plan back to default.
-        argv = [b, "-p", "", "--approval-mode", "plan", "--output-format", "json", "--skip-trust"]
+        # write: auto_edit auto-approves edit tools only; shell tools still need approval.
+        mode = "auto_edit" if access == "write" else "plan"
+        argv = [b, "-p", "", "--approval-mode", mode, "--output-format", "json", "--skip-trust"]
     elif agent.adapter == "droid":
-        # Read-only is droid's own default autonomy level; never pass --auto or --skip-permissions-unsafe.
+        # No --auto means droid's own read-only default. --auto low allows file changes in
+        # non-system directories; never --auto medium/high and never --skip-permissions-unsafe.
         argv = [b, "exec", "-o", "json"]
+        if access == "write":
+            argv += ["--auto", "low"]
     elif agent.adapter == "pi":
-        argv = [b, "--print", "--mode", "json", "--no-session", "--tools", PI_READ_TOOLS]
+        tools = PI_WRITE_TOOLS if access == "write" else PI_READ_TOOLS
+        argv = [b, "--print", "--mode", "json", "--no-session", "--tools", tools]
     else:  # pragma: no cover - config validation prevents this
         raise ValueError("unknown adapter")
     return Invocation(argv=argv, stdin=stdin)
