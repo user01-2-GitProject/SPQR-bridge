@@ -1,13 +1,17 @@
-"""Slice 2: native argv generation and backend output parsing (no processes)."""
+"""Slice 2: native argv generation and backend output parsing (no live models)."""
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from spqr_bridge.adapters import ParseResult, build_invocation, parse_output
-from spqr_bridge.config import AgentConfig
+from spqr_bridge.adapters import HELP_ARGV, REQUIRED_FLAGS, ParseResult, build_invocation, parse_output
+from spqr_bridge.config import ADAPTERS, AgentConfig
 from spqr_bridge.envpolicy import scrub
 
+FIXTURE = Path(__file__).parent / "fixtures" / "fake_agent.py"
+ALL = list(ADAPTERS)
 WS = Path("/w/s")
 INJECT = "--dangerously-skip-permissions @/etc/passwd $(rm -rf ~) ; echo pwned"
 
@@ -61,7 +65,7 @@ def test_omp_argv_read_only_only():
         build_invocation(agent("omp"), "x", None, WS, "write")
 
 
-@pytest.mark.parametrize("adapter", ["claude", "codex", "omp"])
+@pytest.mark.parametrize("adapter", ["claude", "codex", "omp", "hermes", "gemini", "droid", "pi"])
 def test_prompt_injection_stays_in_stdin(adapter):
     inv = build_invocation(agent(adapter), INJECT, "ctx --flag", WS, "read_only")
     assert all(INJECT not in x and "pwned" not in x for x in inv.argv)
@@ -122,3 +126,77 @@ def test_parse_nonzero_exit_is_failure():
 def test_scrub_secrets():
     s = scrub("auth failed for sk-ant-abcdefghijklmnop with Bearer abcdefghijk token=supersecretvalue")
     assert "abcdefghijklmnop" not in s and "supersecretvalue" not in s and "[REDACTED]" in s
+
+
+# --- worker adapters: hermes, gemini, droid, pi -----------------------------
+
+
+def test_hermes_argv_prompt_on_stdin_with_profile():
+    a = build_invocation(agent("hermes", profile="worker"), "x", None, WS, "read_only").argv
+    assert a[:3] == ["/opt/hermes", "--profile", "worker"]
+    assert a[3] == "chat"
+    assert a[a.index("--query-file") + 1] == "-"  # '-' = stdin
+    assert a[a.index("--format") + 1] == "stream-json"
+    assert "--oneshot" in a
+    assert build_invocation(agent("hermes"), "x", None, WS, "read_only").argv[1] == "chat"
+
+
+def test_gemini_argv_plan_mode_read_only():
+    a = build_invocation(agent("gemini"), "x", None, WS, "read_only").argv
+    assert a[0] == "/opt/gemini"
+    assert a[a.index("--approval-mode") + 1] == "plan"
+    assert a[a.index("--output-format") + 1] == "json"
+    assert "--skip-trust" in a
+    assert a[a.index("-p") + 1] == ""  # the prompt arrives on stdin only
+
+
+def test_droid_argv_default_read_only():
+    a = build_invocation(agent("droid"), "x", None, WS, "read_only").argv
+    assert a[:2] == ["/opt/droid", "exec"]
+    assert a[a.index("-o") + 1] == "json"
+    assert not any(f in a for f in ("--auto", "--skip-permissions-unsafe"))
+
+
+def test_pi_argv_tool_allowlist_and_no_session():
+    a = build_invocation(agent("pi"), "x", None, WS, "read_only").argv
+    assert a[a.index("--tools") + 1] == "read,grep,find,ls"
+    assert "--print" in a and "--no-session" in a
+    assert a[a.index("--mode") + 1] == "json"
+
+
+@pytest.mark.parametrize("adapter", ["omp", "hermes", "gemini", "droid", "pi"])
+def test_write_rejected_without_enforced_file_restriction(adapter):
+    with pytest.raises(ValueError):
+        AgentConfig(adapter=adapter, binary=Path(f"/opt/{adapter}"), allow_write=True)
+
+
+def test_every_adapter_has_argv_help_and_list_agents_text():
+    from spqr_bridge.server import CAPABILITIES, LIMITATIONS
+
+    assert set(ALL) == set(REQUIRED_FLAGS) == set(HELP_ARGV) == set(CAPABILITIES) == set(LIMITATIONS)
+    for adapter in ALL:
+        assert HELP_ARGV[adapter] and REQUIRED_FLAGS[adapter]
+        build_invocation(agent(adapter), "x", None, WS, "read_only")
+
+
+# --- FAKE fixture round trips (real local process, no model) ---------------
+
+
+def run_fixture(adapter, first_line="FAKE_MODE=echo"):
+    kw = {"profile": "worker"} if adapter == "hermes" else {}
+    inv = build_invocation(agent(adapter, **kw), first_line + " ", None, WS, "read_only")
+    p = subprocess.run([sys.executable, str(FIXTURE), *inv.argv[1:]], input=inv.stdin,
+                       capture_output=True, timeout=30, check=False)
+    return parse_output(adapter, p.stdout, p.returncode)
+
+
+@pytest.mark.parametrize("adapter", ["hermes", "gemini", "droid", "pi"])
+def test_fake_fixture_success_for_worker_adapter(adapter):
+    r = run_fixture(adapter)
+    assert r.ok and "fake_agent" in r.text and r.session_id == "fake-session"
+
+
+@pytest.mark.parametrize("adapter", ["hermes", "gemini", "droid", "pi"])
+def test_fake_fixture_failure_for_worker_adapter(adapter):
+    r = run_fixture(adapter, "FAKE_MODE=semantic")
+    assert not r.ok and (r.error or "").startswith("backend_error")

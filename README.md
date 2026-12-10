@@ -5,7 +5,8 @@
 **The receipts:** `caesarRUBICON.json` is the complete session export of the night this bridge was built — the research, the build, the failed review, the repair, the re-review, and one agent's spiral — token-shaped strings and personal identifiers redacted, everything else unedited.
 
 A local **stdio MCP server** that lets Caesar (Hermes profile `caesar`) delegate bounded tasks to
-independently installed agent CLIs: Claude Code, Codex and OMP. Each one runs its own agent loop.
+independently installed agent CLIs: Claude Code, Codex, OMP, Hermes, Gemini CLI, Factory Droid and pi.
+Each one runs its own agent loop.
 It has five tools: `list_agents`, `start_task`, `get_task`, `cancel_task` and `doctor`.
 
 For Hermes-to-Hermes collaboration, keep using native `delegate_task` / `message_agent` / Kanban.
@@ -16,7 +17,7 @@ The product, in the operator's words: *"I tell an agent a task and it has the ab
 
 - **Principals, not possession.** Every caller is a named principal the operator designates. No identity, no service. The registry is operator-owned local config; adding or revoking a principal takes effect without a rebuild.
 - **One daemon, many commanders.** A single long-lived bridge owns the job store; Hermes profiles and other clients connect instead of spawning their own server. Tailnet-only HTTP endpoint, per-principal tokens — never public, tokens never in git or logs.
-- **Open roster.** Claude, Codex, OMP at launch, OpenCode next; adding any agent in the operator's stable is registry config, never a rebuild. Chained delegation follows the same registry, depth, and scope rules.
+- **Open roster.** Claude, Codex, OMP at launch, then Hermes, Gemini, Droid and pi; adding any agent in the operator's stable is registry config, never a rebuild. Chained delegation follows the same registry, depth, and scope rules.
 - **Scope is set at the time of use.** No standing grants — each job carries the operator's per-job scope (read/write, workspaces, who it may task in turn). Sub-delegations inherit nothing broader; unspecified scope defaults to the minimum.
 - **The limit is usage.** No per-job dollar cap layer. Usage exhaustion is a hard stop — no retries, no paid fallback, no provider-switching — reported as a usage-stop.
 - **Loop guardrails.** Failure retries cap at 3–5, then stop and report. Progress loops cap at 5–10, with a no-new-state tripwire.
@@ -64,7 +65,14 @@ Task states are `queued`, `running`, `succeeded`, `failed`, `cancelled`, `timed_
 | claude | enabled, read_only | Caesar's earlier live print-mode smoke passed; bridge live smoke **not yet run** |
 | codex | disabled | logged in, but bounded live calls never completed; enable after a successful smoke |
 | omp | disabled | live calls timed out; no enforced file restriction, so write is rejected |
-| opencode | not included | mise shim is missing its node runtime; deferred |
+| hermes | disabled, read_only | no enforced read-only lock in Hermes 1.0.0 (see the table below); **unverified against a live run** |
+| gemini | enabled, read_only | read-only needs `--approval-mode plan --skip-trust`; **unverified against a live run** |
+| droid | enabled, read_only | read-only is droid's default autonomy level; **unverified against a live run** |
+| pi | enabled, read_only | tool allowlist `read,grep,find,ls`; **unverified against a live run** |
+| opencode | not included | skipped: `opencode run` takes the prompt as an argument, not on stdin |
+| cursor-agent | not included | skipped: the prompt is positional only, so it cannot travel on stdin |
+| amp | not included | skipped: no enforced read-only (no approval system, no local sandbox) |
+| copilot | not included | skipped: the final JSON record shape is undocumented, so parsing cannot be strict |
 
 ## Installing into Hermes (operator action; not performed by the implementer)
 Use the Hermes native custom-server CLI for the `caesar` profile (not the catalog manager), with
@@ -105,6 +113,34 @@ The portable Caesar workflow is in `skills/spqr-agent-delegation/SKILL.md` (copy
 - `doctor`'s `flags_not_advertised` only scans help text. A listed flag may still be accepted (live
   Claude runs accept `--max-turns`). Only a live smoke proves acceptance.
 - OMP's JSON output format is unverified, so its parsing is best-effort. OMP is disabled.
+- Hermes, Gemini, Droid and pi are unverified against a live run: only their installed help text was
+  checked. Their argv and parsing are exercised by FAKE fixtures, which prove shape, not behaviour.
 - Results are untrusted text. Verify files and tests independently.
 
 Docs: `PLAN.md`, `docs/RESEARCH.md`, `docs/SECURITY.md`, `docs/VERIFICATION.md`.
+
+## Worker adapters: headless command, read-only lock, status
+Every command below was read from that CLI's own installed `--help` in this build, and the exact
+help page is named in the note under the table. No adapter has been run against a live model.
+The prompt always travels on **stdin**; no task text is ever placed on argv.
+
+| Agent | Headless command (prompt on stdin) | Read-only lock available | Status |
+|---|---|---|---|
+| claude | `claude -p --output-format json --restricted --tools Read,Grep,Glob` | yes: tool allowlist + permission mode | enabled |
+| codex | `codex exec --json --sandbox read-only -C <ws> -` | yes: native sandbox | disabled |
+| omp | `omp -p --mode json` | no | disabled |
+| hermes | `hermes --profile <p> chat --oneshot --query-file - --format stream-json --source tool` | **no**: no read-only or permission flag, `-z` auto-bypasses approvals, and the `file` toolset is read+write | disabled |
+| gemini | `gemini -p "" --approval-mode plan --output-format json --skip-trust` | yes: `plan` is the CLI's read-only mode; `--skip-trust` stops a silent downgrade to `default` | enabled |
+| droid | `droid exec -o json` | yes: read-only is the default autonomy level (no `--auto` is passed) | enabled |
+| pi | `pi --print --mode json --no-session --tools read,grep,find,ls` | yes: tool allowlist, but pi has no sandbox | enabled |
+| opencode | — | config-only permission rules, and `opencode run` cannot take the prompt on stdin | skipped |
+| cursor-agent | — | prompt is positional only (`cursor-agent -p "<text>"`); `--mode=ask` exists but the stdin prompt does not | skipped |
+| amp | — | no approval system and no local sandbox: nothing enforces read-only | skipped |
+| copilot | — | approvals are denied off-TTY, but the final JSON record shape is undocumented | skipped |
+
+Verified help pages: `hermes chat --help` and `hermes --help` (Hermes Agent v1.0.0, 2026.9.24) for
+`--query-file`/`--oneshot`/`--format` and `-p/--profile`; `gemini --help` for `-p`, `--approval-mode`,
+`--output-format`, `--skip-trust`; `droid exec --help` for `-o` and the "By default, it runs in
+read-only mode" block; `pi --help` for `--print`, `--mode`, `--no-session`, `--tools`.
+Hermes 0.19.0 on PyPI has none of `--query-file`, `--format` or `--profile`, so the adapter targets
+the 1.0.0 CLI and ships disabled. `doctor` lists any flag the installed Hermes does not advertise.
