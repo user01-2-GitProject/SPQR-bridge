@@ -58,11 +58,13 @@ def test_codex_argv_sandbox_modes():
     assert not any("danger" in x for x in ro + rw)
 
 
-def test_omp_argv_read_only_only():
-    inv = build_invocation(agent("omp"), "x", None, WS, "read_only")
-    assert inv.argv[0] == "/opt/omp"
-    with pytest.raises(ValueError):
-        build_invocation(agent("omp"), "x", None, WS, "write")
+def test_omp_argv_tool_allowlist_split():
+    ro = build_invocation(agent("omp"), "x", None, WS, "read_only")
+    rw = build_invocation(agent("omp", allow_write=True), "x", None, WS, "write")
+    assert ro.argv == ["/opt/omp", "--no-tools", "--tools", "read,grep,glob", "-p", "--mode", "json"]
+    assert rw.argv[3] == "read,grep,glob,edit,write"
+    assert "bash" not in ",".join(ro.argv + rw.argv)
+    assert ro.stdin == rw.stdin
 
 
 @pytest.mark.parametrize("adapter", ["claude", "codex", "omp", "hermes", "gemini", "droid", "pi"])
@@ -164,10 +166,35 @@ def test_pi_argv_tool_allowlist_and_no_session():
     assert a[a.index("--mode") + 1] == "json"
 
 
-@pytest.mark.parametrize("adapter", ["omp", "hermes", "gemini", "droid", "pi"])
-def test_write_rejected_without_enforced_file_restriction(adapter):
-    with pytest.raises(ValueError):
-        AgentConfig(adapter=adapter, binary=Path(f"/opt/{adapter}"), allow_write=True)
+def test_gemini_write_uses_auto_edit():
+    a = build_invocation(agent("gemini", allow_write=True), "x", None, WS, "write").argv
+    assert a[a.index("--approval-mode") + 1] == "auto_edit"
+    assert "--skip-trust" in a
+
+
+def test_droid_write_uses_auto_low_only():
+    a = build_invocation(agent("droid", allow_write=True), "x", None, WS, "write").argv
+    assert a[a.index("--auto") + 1] == "low"
+    assert not any(f in a for f in ("medium", "high", "--skip-permissions-unsafe"))
+
+
+def test_pi_write_tool_allowlist_no_bash():
+    a = build_invocation(agent("pi", allow_write=True), "x", None, WS, "write").argv
+    assert a[a.index("--tools") + 1] == "read,grep,find,ls,edit,write"
+    assert "bash" not in ",".join(a)
+
+
+@pytest.mark.parametrize("adapter", ALL)
+def test_every_adapter_builds_write_when_allowed(adapter):
+    kw = {"profile": "worker"} if adapter == "hermes" else {}
+    a = AgentConfig(adapter=adapter, binary=Path(f"/opt/{adapter}"), allow_write=True, **kw)
+    build_invocation(a, "x", None, WS, "write")
+
+
+def test_hermes_argv_has_no_read_write_split():
+    ro = build_invocation(agent("hermes", profile="worker"), "x", None, WS, "read_only").argv
+    rw = build_invocation(agent("hermes", profile="worker", allow_write=True), "x", None, WS, "write").argv
+    assert ro == rw
 
 
 def test_every_adapter_has_argv_help_and_list_agents_text():
