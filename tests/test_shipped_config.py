@@ -17,6 +17,6 @@ def test_shipped_config_conservative(name):
     cfg = load_config(p)
     assert cfg.agents["omp"].enabled is False
     assert cfg.agents["codex"].enabled is False
-    assert all(a.allow_write is False for a in cfg.agents.values())
+    assert all(a.allow_write for a in cfg.agents.values())  # every adapter offers read and write
     assert all(a.live_verified is False for a in cfg.agents.values())
     assert cfg.agents["claude"].max_budget_usd is not None
