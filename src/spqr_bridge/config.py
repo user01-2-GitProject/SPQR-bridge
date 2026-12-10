@@ -8,8 +8,6 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 ADAPTERS = ("claude", "codex", "omp", "hermes", "gemini", "droid", "pi")
-# Adapters with no enforced separation between read and write: allow_write is rejected.
-NO_WRITE_ADAPTERS = frozenset({"omp", "hermes", "gemini", "droid", "pi"})
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 _AGENT_ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
@@ -95,11 +93,6 @@ class AgentConfig(_Strict):
                 raise ValueError(f"env_passthrough entries must be variable NAMES only: {name[:16]!r}")
         return v
 
-    @model_validator(mode="after")
-    def _no_write_adapter(self) -> "AgentConfig":
-        if self.adapter in NO_WRITE_ADAPTERS and self.allow_write:
-            raise ValueError(f"{self.adapter} has no enforced file restriction; allow_write is not supported")
-        return self
 
 
 class BridgeConfig(_Strict):
