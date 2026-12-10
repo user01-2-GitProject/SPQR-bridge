@@ -28,21 +28,59 @@ if args and args[0] == "--fixture-stubborn":
     time.sleep(300)
     sys.exit(0)
 
-is_codex = bool(args) and args[0] == "exec"
+# The output shape follows the adapter argv the bridge really built (hermes/gemini/droid/pi
+# included), so these fixtures test argv and parsing together. A leading --fixture-format= marker
+# is accepted and ignored for callers that want an explicit format.
+if args and args[0].startswith("--fixture-format="):
+    args = args[1:]
+
+is_codex = bool(args) and args[0] == "exec" and "-o" not in args
+fmt = ("hermes" if "chat" in args and "--query-file" in args else
+       "gemini" if "--approval-mode" in args else
+       "pi" if "--print" in args else
+       "droid" if is_codex and "-o" in args else
+       "codex" if is_codex else "claude")
 stdin = sys.stdin.read()
 first = stdin.splitlines()[0] if stdin else ""
 mode, _, rest = first.removeprefix("FAKE_MODE=").partition(" ") if first.startswith("FAKE_MODE=") else ("echo", "", "")
 
 
 def emit(text, error=None):
-    if is_codex:
+    if fmt == "codex":
         print(json.dumps({"type": "thread.started", "thread_id": "fake-thread"}))
         if error:
             print(json.dumps({"type": "turn.failed", "error": {"message": error}}))
         else:
             print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": text}}))
             print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}))
-    else:
+    elif fmt == "hermes":
+        print(json.dumps({"type": "system", "subtype": "init", "model": "fake-model",
+                          "session_id": "fake-session", "timestamp": 0}))
+        if error:
+            print(json.dumps({"type": "result", "exit_code": 1, "error": error,
+                              "session_id": "fake-session", "tokens": {"input": 1}}))
+        else:
+            print(json.dumps({"type": "text", "text": text}))
+            print(json.dumps({"type": "result", "exit_code": 0, "session_id": "fake-session",
+                              "tokens": {"input": 1, "output": 2}}))
+    elif fmt == "gemini":
+        if error:
+            print(json.dumps({"session_id": "fake-session",
+                              "error": {"type": "Error", "message": error, "code": 1}}))
+        else:
+            print(json.dumps({"session_id": "fake-session", "response": text,
+                              "stats": {"total_tokens": 3}}))
+    elif fmt == "pi":
+        print(json.dumps({"type": "session", "version": 3, "id": "fake-session", "cwd": os.getcwd()}))
+        if error:
+            print(json.dumps({"type": "auto_retry_end", "success": False, "finalError": error}))
+            print(json.dumps({"type": "agent_settled", "aborted": True}))
+        else:
+            print(json.dumps({"type": "message_end", "message": {
+                "role": "assistant", "content": [{"type": "text", "text": text}]}}))
+            print(json.dumps({"type": "agent_end", "messages": []}))
+            print(json.dumps({"type": "agent_settled", "aborted": False}))
+    else:  # claude and droid share one result envelope
         print(json.dumps({"type": "result", "subtype": "error_during_execution" if error else "success",
                           "is_error": bool(error), "result": text, "session_id": "fake-session",
                           "total_cost_usd": 0, "usage": {"input_tokens": 1}}))
