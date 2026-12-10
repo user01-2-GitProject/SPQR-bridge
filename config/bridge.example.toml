@@ -17,7 +17,7 @@ retain_jobs = 200               # older terminal records are pruned
 adapter = "claude"
 binary = "/ABSOLUTE/PATH/TO/claude"
 enabled = true
-allow_write = false             # set true only after verifying restricted edit mode yourself
+allow_write = true              # write: adds Edit,Write with acceptEdits (never Bash); unverified
 max_turns = 8
 max_budget_usd = 0.50
 live_verified = false           # operator sets true after scripts/live_smoke.sh passes
@@ -27,34 +27,35 @@ env_passthrough = []
 adapter = "codex"
 binary = "/ABSOLUTE/PATH/TO/codex"
 enabled = false                 # enable once a bounded live call completes
-allow_write = false             # write => --sandbox workspace-write (never danger-full-access)
+allow_write = true              # write => --sandbox workspace-write (never danger-full-access)
 
 [agents.omp]
 adapter = "omp"
 binary = "/ABSOLUTE/PATH/TO/omp"
-enabled = false                 # no enforced file restriction; write is rejected by config validation
+enabled = false                 # live calls timed out on this machine
+allow_write = true              # write: --no-tools --tools read,grep,glob,edit,write (never bash)
 
 [agents.hermes]
 adapter = "hermes"
 binary = "/ABSOLUTE/PATH/TO/hermes"
-enabled = false                 # Hermes 1.0.0 has no enforced read-only lock; see the README table
-allow_write = false             # rejected by config validation for this adapter
+enabled = false                 # no bounded live call completed on this machine; see the README table
+allow_write = true              # no read/write flag: read_only and write run the same command
 # profile = "hermes-worker"     # the operator picks their own worker profile name; unset = no --profile flag
 
 [agents.gemini]
 adapter = "gemini"
 binary = "/ABSOLUTE/PATH/TO/gemini"
 enabled = true
-allow_write = false             # read_only only: --approval-mode plan --skip-trust
+allow_write = true              # write: --approval-mode auto_edit --skip-trust (edit tools only)
 
 [agents.droid]
 adapter = "droid"
 binary = "/ABSOLUTE/PATH/TO/droid"
 enabled = true
-allow_write = false             # read_only only: droid exec with its default autonomy level
+allow_write = true              # write: --auto low (file edits in non-system directories)
 
 [agents.pi]
 adapter = "pi"
 binary = "/ABSOLUTE/PATH/TO/pi"
 enabled = true
-allow_write = false             # read_only only: --tools read,grep,find,ls
+allow_write = true              # write: --tools read,grep,find,ls,edit,write (never bash)
