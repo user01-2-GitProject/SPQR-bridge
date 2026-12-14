@@ -1,11 +1,15 @@
 # Research summary — SPQR Agent Bridge
 
+**THIS PRODUCT IS BUILT FOR EVERY AGENT - NOT JUST HERMES** 
+
+- do not take this research as permission to remake a hermes product. It was built on open source Hermes desktop and THAT'S it's beginning, not its FINAL FORM.
+
 This condenses Caesar's researched brief. Numbered citations refer to the source ledger
 below (IDs match Caesar's `sources.json`). Statements marked *local observation* come from
 inspection of this machine by Caesar and are not web citations.
 
 ## Problem
-Caesar (Hermes profile `caesar`) needs to hand bounded tasks to independently installed agent
+Caesar (`caesar`) needs to hand bounded tasks to independently installed agent
 runtimes (Claude Code, Codex, OMP) and have them run their own agent loops, rather than
 calling a plain model-completion endpoint.
 
