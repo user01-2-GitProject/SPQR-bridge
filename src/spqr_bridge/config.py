@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 ADAPTERS = ("claude", "codex", "omp", "hermes", "gemini", "droid", "pi")
 # Adapters with no enforced separation between read and write: allow_write is rejected.
 NO_WRITE_ADAPTERS = frozenset({"omp", "hermes", "gemini", "droid", "pi"})
+_MAX_CONFIG_BYTES = 1024 * 1024
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 _AGENT_ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
@@ -91,8 +92,8 @@ class AgentConfig(_Strict):
     @classmethod
     def _env_names(cls, v: list[str]) -> list[str]:
         for name in v:
-            if not _ENV_NAME.match(name):
-                raise ValueError(f"env_passthrough entries must be variable NAMES only: {name[:16]!r}")
+            if not _ENV_NAME.fullmatch(name):
+                raise ValueError("env_passthrough entries must be variable NAMES only")
         return v
 
     @model_validator(mode="after")
@@ -110,18 +111,29 @@ class BridgeConfig(_Strict):
     @classmethod
     def _ids(cls, v: dict[str, AgentConfig]) -> dict[str, AgentConfig]:
         for k in v:
-            if not _AGENT_ID.match(k):
-                raise ValueError(f"invalid agent id {k!r}")
+            if not _AGENT_ID.fullmatch(k):
+                raise ValueError("invalid agent id")
         return v
 
 
 def load_config(path: str | Path) -> BridgeConfig:
     p = Path(path)
     try:
-        data = tomllib.loads(p.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as e:
-        raise ConfigError(f"cannot read config {p}: {e}") from None
+        with p.open("rb") as config_file:
+            raw = config_file.read(_MAX_CONFIG_BYTES + 1)
+    except OSError:
+        raise ConfigError(f"cannot read config {p}") from None
+    if len(raw) > _MAX_CONFIG_BYTES:
+        raise ConfigError("config exceeds 1 MiB")
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise ConfigError("config must be UTF-8") from None
+    except tomllib.TOMLDecodeError:
+        raise ConfigError("config is not valid TOML") from None
     try:
         return BridgeConfig.model_validate(data)
     except ValidationError as e:
-        raise ConfigError(str(e)) from None
+        # Pydantic details include raw values and arbitrary key names. Startup errors
+        # can be captured by MCP client logs, so report only the trusted error count.
+        raise ConfigError(f"config failed validation ({e.error_count()} errors)") from None
