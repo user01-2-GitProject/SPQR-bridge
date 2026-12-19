@@ -38,9 +38,9 @@ calling a plain model-completion endpoint.
   consumers [3]; the docs index is [1].
 
 ## Local runtime observations (Caesar, direct evidence)
-- Claude Code v2.1.304 `/home/jimmy/.local/bin/claude`: live JSON print-mode smoke passed.
-- Codex v0.163.0 `/home/jimmy/.local/bin/codex`: logged in, bounded calls did not complete.
-- OMP v18.12.3 `/home/jimmy/.local/bin/omp`: native binary, two bounded live calls timed out.
+- Claude Code v2.1.304 `/absolute/path/to/bin/claude`: live JSON print-mode smoke passed.
+- Codex v0.163.0 `/absolute/path/to/bin/codex`: logged in, bounded calls did not complete.
+- OMP v18.12.3 `/absolute/path/to/bin/omp`: native binary, two bounded live calls timed out.
 - OpenCode: mise shim with missing node runtime — deferred.
 
 ## Sources

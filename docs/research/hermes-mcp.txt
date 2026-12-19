@@ -48,12 +48,12 @@ Add an MCP server to ~/.hermes/config.yaml:
 mcp_servers:
 filesystem:
 command: "npx"
-args: ["-y", "@modelcontextprotocol/server-filesystem", "/home/user/projects"]
+args: ["-y", "@modelcontextprotocol/server-filesystem", "/absolute/path/to/projects"]
 Start Hermes:
 hermes chat
 Ask Hermes to use the MCP-backed capability.
 For example:
-List the files in /home/user/projects and summarize the repo structure.
+List the files in /absolute/path/to/projects and summarize the repo structure.
 Hermes will discover the MCP server's tools and use them like any other tool.
 Catalog: one-click install for Nous-approved MCPs​
 Hermes ships a curated catalog of MCP servers that Nous staff has reviewed
@@ -561,7 +561,7 @@ Filesystem server for a single project root​
 mcp_servers:
 project_fs:
 command: "npx"
-args: ["-y", "@modelcontextprotocol/server-filesystem", "/home/user/my-project"]
+args: ["-y", "@modelcontextprotocol/server-filesystem", "/absolute/path/to/my-project"]
 Use it like:
 Inspect the project root and explain the directory layout.
 Troubleshooting​
@@ -664,7 +664,7 @@ Or if you installed Hermes in a specific location:
 {
 "mcpServers": {
 "hermes": {
-"command": "/home/user/.hermes/hermes-agent/venv/bin/hermes",
+"command": "/absolute/path/to/.hermes/hermes-agent/venv/bin/hermes",
 "args": ["mcp", "serve"]
 }
 }
