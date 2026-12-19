@@ -13,7 +13,7 @@ from pydantic import Field
 
 from . import __version__
 from .adapters import HELP_ARGV, expected_flags
-from .config import BridgeConfig, load_config
+from .config import BridgeConfig, load_or_create_config
 from .envpolicy import build_env, current_depth, scrub
 from .store import Store
 from .procs import ProcSpec, run_group
@@ -60,7 +60,7 @@ INSTRUCTIONS = (
 
 
 FLAGS_NOTE = ("help-text scan only: a flag missing from --help is not proof it is unsupported (Claude hides "
-              "--max-turns from help yet a live run accepted it). Live acceptance is recorded in docs/VERIFICATION.md.")
+              "--max-turns from help yet a live run accepted it). Live acceptance is proved only by a live smoke run (scripts/live_smoke.sh).")
 
 
 async def _probe(argv: list[str], timeout: float, env: dict[str, str]) -> tuple[int | None, str]:
@@ -174,7 +174,7 @@ def main(argv: list[str] | None = None) -> None:
     if not args.config:
         ap.error("--config is required")
     try:
-        cfg = load_config(args.config)
+        cfg = load_or_create_config(args.config)
     except ValueError as e:
         print(f"spqr-bridge: {e}", file=sys.stderr)
         sys.exit(2)

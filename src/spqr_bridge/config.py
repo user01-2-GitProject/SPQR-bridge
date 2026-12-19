@@ -1,6 +1,8 @@
 """Trusted operator registry: TOML loaded once at server startup and validated strictly."""
 
+import json
 import re
+import shutil
 import tomllib
 from pathlib import Path
 from typing import Literal
@@ -137,3 +139,62 @@ def load_config(path: str | Path) -> BridgeConfig:
         # Pydantic details include raw values and arbitrary key names. Startup errors
         # can be captured by MCP client logs, so report only the trusted error count.
         raise ConfigError(f"config failed validation ({e.error_count()} errors)") from None
+
+
+def _default_config_data() -> dict:
+    home = Path.home()
+    agents = {}
+    for adapter in ADAPTERS:
+        found = shutil.which(adapter)
+        if found is None:
+            continue
+        entry = {
+            "adapter": adapter,
+            "binary": str(Path(found).resolve()),
+            "enabled": adapter not in {"omp", "hermes"},
+            "allow_write": False,
+        }
+        if adapter == "claude":
+            entry["max_budget_usd"] = 0.50
+        agents[adapter] = entry
+    return {
+        "server": {
+            "state_dir": str(home / ".local" / "state" / "spqr-bridge"),
+            "allowed_roots": [str(home)],
+        },
+        "agents": agents,
+    }
+
+
+def _render_toml(data: dict) -> str:
+    lines = [
+        "# Generated on first run. Edit freely; the bridge never overwrites this file.",
+        "# No secrets belong here: each agent CLI keeps its own sign-in.",
+        "",
+        "[server]",
+        f"state_dir = {json.dumps(data['server']['state_dir'])}",
+        f"allowed_roots = [{', '.join(json.dumps(r) for r in data['server']['allowed_roots'])}]",
+    ]
+    for agent_id, entry in data["agents"].items():
+        lines += ["", f"[agents.{agent_id}]"]
+        for key, value in entry.items():
+            rendered = json.dumps(value) if isinstance(value, str) else str(value).lower()
+            lines.append(f"{key} = {rendered}")
+    return "\n".join(lines) + "\n"
+
+
+def load_or_create_config(path: str | Path) -> BridgeConfig:
+    p = Path(path)
+    if p.exists():
+        return load_config(p)
+    data = _default_config_data()
+    try:
+        cfg = BridgeConfig.model_validate(data)
+    except ValidationError as e:
+        raise ConfigError(f"default config failed validation ({e.error_count()} errors)") from None
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(_render_toml(data), encoding="utf-8")
+    except OSError:
+        pass
+    return cfg
