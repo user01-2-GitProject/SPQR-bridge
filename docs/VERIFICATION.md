@@ -26,7 +26,7 @@ GREEN. The slices were coarser than one test at a time because of the 40-turn bu
 ## Final run
 Command:
 ```
-uv run --project "/home/jimmy/Projects (jimmy's)/SPQR" pytest -q "/home/jimmy/Projects (jimmy's)/SPQR/tests"
+uv run --project "/absolute/path/to/SPQR-bridge" pytest -q "/absolute/path/to/SPQR-bridge/tests"
 ```
 Output:
 ```

@@ -15,7 +15,7 @@ requests were made, Hermes was not touched, and `live_verified` was not changed.
 - Tests and fixes were batched rather than interleaved per defect because of the turn budget.
 
 ## RED against the old code (observed)
-Command: `uv run --project "/home/jimmy/Projects (jimmy's)/SPQR" pytest -q -p no:cacheprovider --tb=line -rf tests/test_hardening.py tests/test_mcp_stdio.py`
+Command: `uv run --project "/absolute/path/to/SPQR-bridge" pytest -q -p no:cacheprovider --tb=line -rf tests/test_hardening.py tests/test_mcp_stdio.py`
 Result: `23 failed, 5 passed in 31.41s`
 
 | # | Test | Old-code failure |
@@ -62,7 +62,7 @@ the old code never observed reader exceptions, so it would stay `running` until 
 | 9 | `_jobs` holds active jobs only (removed by the runner after persistence); a global lease means no dict growth; no fd leak (checked via `/proc/self/fd`) | `supervisor.py` |
 
 ## GREEN
-Command: `uv run --project "/home/jimmy/Projects (jimmy's)/SPQR" pytest -q -p no:cacheprovider --tb=short -rf tests`
+Command: `uv run --project "/absolute/path/to/SPQR-bridge" pytest -q -p no:cacheprovider --tb=short -rf tests`
 ```
 ............................................s........................... [ 78%]
 ....................                                                     [100%]
