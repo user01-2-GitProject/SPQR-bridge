@@ -150,12 +150,13 @@ Docs: `PLAN.md`, `docs/RESEARCH.md`, `docs/SECURITY.md`, `docs/VERIFICATION.md`.
 ## Worker adapters: headless command, read-only lock, status
 Every command below was read from that CLI's own installed `--help` in this build, and the exact
 help page is named in the note under the table. No adapter has been run against a live model.
-The prompt always travels on **stdin**; no task text is ever placed on argv.
+The prompt always travels on **stdin**; no task text is ever placed on argv. Codex's `-C` gets the
+pinned workspace fd path, not the caller's workspace string.
 
 | Agent | Headless command (prompt on stdin) | Read-only lock available | Status |
 |---|---|---|---|
 | claude | `claude -p --output-format json --restricted --tools Read,Grep,Glob` | yes: tool allowlist + permission mode | enabled |
-| codex | `codex exec --json --sandbox read-only -C <ws> -` | yes: native sandbox | disabled |
+| codex | `codex exec --json --sandbox read-only -C /proc/self/fd/<fd> -` | yes: native sandbox | disabled |
 | omp | `omp -p --mode json` | no | disabled |
 | hermes | `hermes --profile <p> chat --oneshot --query-file - --format stream-json --source tool` | **no**: no read-only or permission flag, `-z` auto-bypasses approvals, and the `file` toolset is read+write | disabled |
 | gemini | `gemini -p "" --approval-mode plan --output-format json --skip-trust` | yes: `plan` is the CLI's read-only mode; `--skip-trust` stops a silent downgrade to `default` | enabled |
