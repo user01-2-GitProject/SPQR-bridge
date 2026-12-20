@@ -6,3 +6,4 @@ config/bridge.local.toml
 tests/live_fixture/
 .verification/
 *.png
+!/icon.png

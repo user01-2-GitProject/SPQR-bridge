@@ -6,6 +6,9 @@
     "name": "user01-2-GitProject"
   },
   "license": "MIT",
+  "repository": "https://github.com/user01-2-gitproject/SPQR-bridge",
+  "homepage": "https://github.com/user01-2-gitproject/SPQR-bridge#readme",
+  "keywords": ["mcp", "bridge", "agents", "delegation", "cli"],
   "mcpServers": {
     "spqr-bridge": {
       "command": "uv",
@@ -20,5 +23,5 @@
       ]
     }
   },
-  "icon": ".claude-plugin/icon.png"
+  "icon": "./icon.png"
 }
