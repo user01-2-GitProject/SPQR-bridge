@@ -59,6 +59,15 @@ async def test_codex_success(make_sup):
     assert "read-only" in json.loads(j["result_text"])["argv"]
 
 
+async def test_codex_cd_uses_pinned_fd_not_caller_path(make_sup):
+    # -C is argv, so the caller's workspace string must never reach it; the pinned fd does.
+    sup, ws, _ = make_sup()
+    j = await run(sup, ws, "hello", agent="codex")
+    argv = json.loads(j["result_text"])["argv"]
+    cd = argv[argv.index("-C") + 1]
+    assert cd.startswith("/proc/self/fd/") and str(ws) not in argv
+
+
 @pytest.mark.parametrize("mode,err", [("fail", "exit 3"), ("semantic", "backend_error"),
                                       ("malformed", "malformed_output"), ("empty", "malformed_output")])
 async def test_failures(make_sup, mode, err):
