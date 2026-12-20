@@ -1,0 +1,21 @@
+{
+  "name": "spqr-bridge",
+  "version": "0.1.0",
+  "description": "Local MCP bridge for delegating bounded tasks to installed agent CLIs (Linux only; requires Python 3.12+ and uv on PATH).",
+  "contextFileName": "GEMINI.md",
+  "mcpServers": {
+    "spqr-bridge": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--locked",
+        "--project",
+        "${extensionPath}",
+        "spqr-bridge",
+        "--config",
+        "${extensionPath}${/}config${/}bridge.local.toml"
+      ],
+      "cwd": "${extensionPath}"
+    }
+  }
+}

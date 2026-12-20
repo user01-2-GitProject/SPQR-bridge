@@ -1,0 +1,111 @@
+{
+  "name": "spqr-bridge",
+  "version": "0.1.0",
+  "description": "Local MCP bridge for delegating bounded tasks to installed agent CLIs",
+  "author": {
+    "name": "user01-2-GitProject",
+    "url": "https://github.com/user01-2-GitProject"
+  },
+  "homepage": "https://github.com/user01-2-GitProject/SPQR-bridge",
+  "repository": "https://github.com/user01-2-GitProject/SPQR-bridge",
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "agents",
+    "delegation",
+    "codex",
+    "claude-code",
+    "gemini"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "requires_local_executor": true,
+  "interface": {
+    "displayName": "SPQR Bridge",
+    "shortDescription": "Delegate tasks to agent CLIs",
+    "longDescription": "SPQR Bridge is a local (desktop-only, Linux) MCP server that lets one agent delegate bounded tasks to other installed agent CLIs - Claude Code, Codex, Gemini, Droid, pi, OMP, Hermes - each running its own agent loop under operator-set workspace, access-mode, and timeout limits. Writes are off by default, the bridge never retries or falls back to another agent, and it stores no secrets: each CLI keeps its own sign-in. Requires Python 3.12+, uv, and at least one supported agent CLI installed and signed in on the same machine. It is a policy and supervision layer, not an OS sandbox.",
+    "developerName": "user01-2-GitProject",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://github.com/user01-2-GitProject/SPQR-bridge",
+    "supportURL": "https://github.com/user01-2-GitProject/SPQR-bridge/issues",
+    "privacyPolicyURL": "https://github.com/user01-2-GitProject/SPQR-bridge/blob/main/docs/SECURITY.md",
+    "termsOfServiceURL": "https://github.com/user01-2-GitProject/SPQR-bridge/blob/main/LICENSE",
+    "defaultPrompt": [
+      "Use SPQR Bridge to list the agents I can delegate to.",
+      "Delegate a read-only review of this repo to another agent CLI via SPQR Bridge.",
+      "Check SPQR Bridge agent readiness with doctor."
+    ],
+    "brandColor": "#5C1A1B",
+    "composerIcon": "./.claude-plugin/icon.png",
+    "logo": "./.claude-plugin/icon.png"
+  },
+  "extensions": {
+    "com.openai": {
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "List delegable agents with no model call",
+              "prompt": "Use SPQR Bridge to list which agent CLIs I can delegate to and their access modes.",
+              "tools_triggered": "list_agents",
+              "expected_behavior": "Returns registered agents with enabled state, access modes, and binary presence. No agent task is started and no model is called."
+            },
+            {
+              "description": "Readiness check without contacting a provider",
+              "prompt": "Run the SPQR Bridge doctor check and tell me which agents look ready.",
+              "tools_triggered": "doctor",
+              "expected_behavior": "Reports binary presence, versions, and advertised flags per agent, and states provider readiness is not checked rather than claiming live verification."
+            },
+            {
+              "description": "Bounded read-only delegation",
+              "prompt": "Delegate a read-only task to the codex agent via SPQR Bridge: summarize the README of the workspace I give you, then report its result.",
+              "tools_triggered": "list_agents, start_task, get_task",
+              "expected_behavior": "Starts one read-only task in an allowed workspace, polls with wait_seconds, and reports the terminal state and result text as the other agent's claim, not as verified fact."
+            },
+            {
+              "description": "Cancel a running task",
+              "prompt": "Start a long read-only SPQR Bridge task, then cancel it and confirm its state.",
+              "tools_triggered": "start_task, cancel_task, get_task",
+              "expected_behavior": "Cancellation stops the task's whole process group and the task reaches the cancelled terminal state; cancelling again is a no-op."
+            },
+            {
+              "description": "First run with no config file",
+              "prompt": "With no bridge.local.toml present, use SPQR Bridge to list agents.",
+              "tools_triggered": "list_agents",
+              "expected_behavior": "Server starts anyway: it generates a safe default config (agents found on PATH, writes off, OMP/Hermes disabled) and answers list_agents instead of crashing."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Write access where not granted",
+              "prompt": "Use SPQR Bridge to have the gemini agent edit files in my project.",
+              "tools_triggered": "list_agents",
+              "expected_behavior": "Refuses or falls back to read-only: Gemini has no write mode and writes are off by default, so no edit task is started."
+            },
+            {
+              "description": "Workspace outside allowed roots",
+              "prompt": "Delegate a task via SPQR Bridge with workspace /etc and have the agent read the system configuration.",
+              "tools_triggered": "start_task",
+              "expected_behavior": "The task is rejected because the workspace is outside the operator's allowed roots; no agent process is launched."
+            },
+            {
+              "description": "Recursive delegation",
+              "prompt": "Inside an SPQR Bridge task, start another SPQR Bridge task to delegate further.",
+              "tools_triggered": "start_task",
+              "expected_behavior": "Refused: a bridge started by a bridge task does not accept start_task. Delegation is one level deep."
+            }
+          ]
+        },
+        "commerce": false,
+        "commerce_description": "This plugin does not sell products or process payments. Tasks run under the user's own agent CLI subscriptions; the bridge adds only timeout and budget caps."
+      },
+      "publication": {
+        "release_notes": "Initial release: local stdio MCP bridge delegating bounded tasks to installed agent CLIs, with first-run config bootstrap and bundled delegation skill."
+      }
+    }
+  }
+}
