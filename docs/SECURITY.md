@@ -24,12 +24,13 @@ claimed for macOS or Windows.
   directory fd. The fd is closed on duplicate/idempotent return, admission failure, cancel, completion
   and shutdown. This does **not** defeat a same-user process that moves the directory or an
   ancestor after launch. It is not a sandbox.
-- **The allowed root holds the control plane.** The local config's root is the project itself, which
-  contains source, config and `.state/`. Refusing the state dir as a cwd is **not** filesystem
-  protection. Writes stay disabled. Before editing is enabled, separate the worker area from
-  the control plane. No guarantee is made beyond the backend's own enforcement.
+- **Keep the control plane out of the workspace.** If an allowed root contains the bridge's own
+  source, config or state dir, refusing the state dir as a cwd is **not** filesystem protection.
+  Writes stay disabled by default. Before editing is enabled, separate the worker area from the
+  control plane and tighten `allowed_roots` to the projects you actually delegate. No guarantee
+  is made beyond the backend's own enforcement.
 - **Minimal environment.** Only PATH, HOME, USER, LOGNAME, LANG, LC_ALL, TERM, XDG_* plus
-  operator-listed variable *names*. Caesar/Hermes API keys are not inherited (tested). TMPDIR is a
+  operator-listed variable *names*. API keys from the parent environment are not inherited (tested). TMPDIR is a
   private per-task dir under `<state>/tmp/<task_id>` (0700), removed at task end.
 - **Recursion guard.** `SPQR_BRIDGE_DEPTH` increments per hop; a server whose depth is ≥1 refuses
   `start_task`. Downstream CLIs also get no bridge MCP config (Claude: `--strict-mcp-config` with an
@@ -66,6 +67,10 @@ claimed for macOS or Windows.
 | Claude Code | `--restricted`, `--tools`/`--allowedTools Read,Grep,Glob`, `--permission-mode dontAsk`, `--permission-prompts none`, strict empty MCP, no session persistence, turn/budget caps | adds `Edit,Write` with `acceptEdits`; **no Bash** | `allow_write=false` in local config until verified |
 | Codex | `exec --sandbox read-only --ephemeral --ignore-user-config` | `--sandbox workspace-write` | never `danger-full-access`/bypass; no unsandboxed fallback |
 | OMP | prompt-level only | rejected by config validation | disabled by default |
+| Hermes | none — no enforced read-only lock | rejected by config validation | disabled by default |
+| Gemini | `--approval-mode plan` (the CLI's read-only mode) + `--skip-trust` | rejected by config validation | sessions recorded in local Gemini history |
+| Droid | the CLI's default autonomy level; never `--auto` | rejected by config validation | sessions persist and are resumable |
+| pi | `--tools read,grep,find,ls` allowlist | rejected by config validation | no approval system, no OS sandbox |
 
 `doctor` scans each CLI's `--help` text and reports `flags_not_advertised`. This is informational
 only: Claude omits `--max-turns` from its help, yet a live invocation accepted it. Acceptance is

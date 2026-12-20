@@ -1,7 +1,7 @@
 """Hardening regressions from the release-blocking review (Linux only).
 
 Every process here is the labelled FAKE agent fixture (tests/fixtures/fake_agent.py); no live models.
-Each test reproduces a reviewed defect behaviourally and was run RED before the fix (docs/HARDENING.md).
+Each test reproduces a reviewed defect behaviourally.
 """
 
 import asyncio

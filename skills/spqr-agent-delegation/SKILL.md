@@ -1,13 +1,13 @@
 ---
 name: spqr-agent-delegation
-description: Delegate bounded tasks to installed external agent CLIs (Claude Code, Codex, OMP) through the spqr-bridge MCP server, then verify results independently.
+description: Delegate bounded tasks to installed external agent CLIs (Claude Code, Codex, Gemini, Droid, pi, OMP, Hermes) through the spqr-bridge MCP server, then verify results independently.
 ---
 
 # SPQR agent delegation
 
 ## Route first
 - **Hermes peer bots / profiles** → use native `delegate_task`, `message_agent` or Kanban. Do not use the bridge.
-- **External agent runtime** (Claude Code, Codex, OMP) running its own agent loop → use the bridge tools below.
+- **External agent runtime** (Claude Code, Codex, Gemini, Droid, pi, OMP, Hermes) running its own agent loop → use the bridge tools below.
 
 ## Tools (MCP server `spqr-bridge`)
 1. `list_agents` — check `enabled`, `access_modes`, `readiness.binary_present`, `readiness.live_verified_by_operator`. No model call.
