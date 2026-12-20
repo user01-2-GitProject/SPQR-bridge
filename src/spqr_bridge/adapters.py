@@ -41,7 +41,15 @@ def expected_flags(agent: AgentConfig) -> list[str]:
     flags = list(REQUIRED_FLAGS[agent.adapter])
     if agent.adapter == "claude" and agent.max_budget_usd is not None:
         flags.append("--max-budget-usd")
+    if agent.model is not None:
+        flags.append("--model")
     return flags
+
+
+def _model_args(adapter: str, model: str) -> list[str]:
+    # omp --help prints `--model=<value>`; droid prints `-m, --model <id>`; hermes prints
+    # `-m, --model MODEL`. One token for omp matches its documented form exactly.
+    return [f"--model={model}"] if adapter == "omp" else ["-m", model]
 
 
 HELP_ARGV = {"claude": ["--help"], "codex": ["exec", "--help"], "omp": ["--help"],
@@ -114,6 +122,8 @@ def build_invocation(agent: AgentConfig, task: str, context: str | None, workspa
         argv = [b, "--print", "--mode", "json", "--no-session", "--tools", PI_READ_TOOLS]
     else:  # pragma: no cover - config validation prevents this
         raise ValueError("unknown adapter")
+    if agent.model:
+        argv += _model_args(agent.adapter, agent.model)
     return Invocation(argv=argv, stdin=stdin)
 
 

@@ -9,6 +9,12 @@ claimed for macOS or Windows.
 - **No caller-controlled execution.** Tools accept only agent_id, task, context, workspace, access,
   timeout and idempotency key. Executables, argv, env, model and provider come from the trusted
   operator registry (`--config`), validated strictly (unknown keys rejected, absolute binaries).
+- **Model comes from the registry, never from a caller.** An agent entry may set `model`, which the
+  bridge passes with the flag that adapter's installed help documents. The value is validated as a
+  model id (letter or digit first, then letters, digits, `. _ : / @ + -`), so it can never arrive as a
+  flag. Endpoints, API keys and provider settings stay in the CLI's own config; a credential variable
+  is passed to the child only by NAME through `env_passthrough`. Adapters without a verified model
+  flag reject `model` in the config.
 - **argv only, never a shell.** `asyncio.create_subprocess_exec`; prompt and context go on **stdin**, so
   text like `--dangerously-skip-permissions`, `@/etc/passwd` or `$(...)` stays literal (tested).
 - **Workspace allowlist.** Canonical `resolve(strict=True)`; symlinks are followed and the target is
@@ -24,13 +30,12 @@ claimed for macOS or Windows.
   directory fd. The fd is closed on duplicate/idempotent return, admission failure, cancel, completion
   and shutdown. This does **not** defeat a same-user process that moves the directory or an
   ancestor after launch. It is not a sandbox.
-- **Keep the control plane out of the workspace.** If an allowed root contains the bridge's own
-  source, config or state dir, refusing the state dir as a cwd is **not** filesystem protection.
-  Writes stay disabled by default. Before editing is enabled, separate the worker area from the
-  control plane and tighten `allowed_roots` to the projects you actually delegate. No guarantee
-  is made beyond the backend's own enforcement.
+- **The allowed root holds the control plane.** The local config's root is the project itself, which
+  contains source, config and `.state/`. Refusing the state dir as a cwd is **not** filesystem
+  protection. Writes stay disabled. Before editing is enabled, separate the worker area from
+  the control plane. No guarantee is made beyond the backend's own enforcement.
 - **Minimal environment.** Only PATH, HOME, USER, LOGNAME, LANG, LC_ALL, TERM, XDG_* plus
-  operator-listed variable *names*. API keys from the parent environment are not inherited (tested). TMPDIR is a
+  operator-listed variable *names*. Caesar/Hermes API keys are not inherited (tested). TMPDIR is a
   private per-task dir under `<state>/tmp/<task_id>` (0700), removed at task end.
 - **Recursion guard.** `SPQR_BRIDGE_DEPTH` increments per hop; a server whose depth is ≥1 refuses
   `start_task`. Downstream CLIs also get no bridge MCP config (Claude: `--strict-mcp-config` with an
@@ -48,7 +53,7 @@ claimed for macOS or Windows.
   only after the group has been killed and the leader reaped. Doctor probes use the same helper
   (`procs.run_group`), including when the doctor call itself is cancelled. Tests cover
   SIGTERM-ignoring fixtures, concurrent cancels and cancels during spawn. A descendant that calls
-  `setsid()` itself leaves the group and is not tracked (limitation).
+  `setsid()` or `setpgid()` itself leaves the group and is not tracked (limitation).
 - **Leases.** One global reader/writer lease with FIFO grants. Readers share it, and a writer
   excludes all others, so nested or overlapping workspaces cannot run two writers. Writes are
   serialised globally.
@@ -67,10 +72,6 @@ claimed for macOS or Windows.
 | Claude Code | `--restricted`, `--tools`/`--allowedTools Read,Grep,Glob`, `--permission-mode dontAsk`, `--permission-prompts none`, strict empty MCP, no session persistence, turn/budget caps | adds `Edit,Write` with `acceptEdits`; **no Bash** | `allow_write=false` in local config until verified |
 | Codex | `exec --sandbox read-only --ephemeral --ignore-user-config` | `--sandbox workspace-write` | never `danger-full-access`/bypass; no unsandboxed fallback |
 | OMP | prompt-level only | rejected by config validation | disabled by default |
-| Hermes | none — no enforced read-only lock | rejected by config validation | disabled by default |
-| Gemini | `--approval-mode plan` (the CLI's read-only mode) + `--skip-trust` | rejected by config validation | sessions recorded in local Gemini history |
-| Droid | the CLI's default autonomy level; never `--auto` | rejected by config validation | sessions persist and are resumable |
-| pi | `--tools read,grep,find,ls` allowlist | rejected by config validation | no approval system, no OS sandbox |
 
 `doctor` scans each CLI's `--help` text and reports `flags_not_advertised`. This is informational
 only: Claude omits `--max-turns` from its help, yet a live invocation accepted it. Acceptance is
