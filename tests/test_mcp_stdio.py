@@ -33,6 +33,12 @@ async def test_mcp_stdio_all_tools(env_setup):
         start_schema = next(t for t in tools.tools if t.name == "start_task").input_schema
         props = set(start_schema["properties"])
         assert props == {"agent_id", "task", "context", "workspace", "access", "timeout_seconds", "idempotency_key"}
+        max_len = {k: v.get("maxLength") for k, v in start_schema["properties"].items()}
+        assert max_len["agent_id"] == 32 and max_len["task"] == 100_000 and max_len["workspace"] == 4096
+        assert {"maxLength": 4_000_000, "type": "string"} in start_schema["properties"]["context"]["anyOf"]
+        for name in ("get_task", "cancel_task"):
+            schema = next(t for t in tools.tools if t.name == name).input_schema
+            assert schema["properties"]["task_id"]["maxLength"] == 64
 
         # only one live server may own a state dir
         with pytest.raises(StateLockError):
@@ -69,5 +75,7 @@ async def test_mcp_stdio_all_tools(env_setup):
 
         bad = await c.call_tool("start_task", {"agent_id": "nope", "task": "x", "workspace": str(ws)})
         assert bad.is_error and "unknown_agent" in bad.content[0].text
+        too_long = await c.call_tool("start_task", {"agent_id": "a" * 33, "task": "x", "workspace": str(ws)})
+        assert too_long.is_error and "32" in too_long.content[0].text
         bad_wait = await c.call_tool("get_task", {"task_id": tid, "wait_seconds": 999})
         assert bad_wait.is_error
