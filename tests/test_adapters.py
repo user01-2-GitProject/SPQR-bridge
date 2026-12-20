@@ -200,3 +200,39 @@ def test_fake_fixture_success_for_worker_adapter(adapter):
 def test_fake_fixture_failure_for_worker_adapter(adapter):
     r = run_fixture(adapter, "FAKE_MODE=semantic")
     assert not r.ok and (r.error or "").startswith("backend_error")
+
+
+# --- operator-chosen model, including a local one ---------------------------
+
+
+def test_model_uses_the_documented_flag_form_per_adapter():
+    omp = build_invocation(agent("omp", model="ollama/qwen2.5-coder:7b"), "x", None, WS, "read_only").argv
+    assert omp[-1] == "--model=ollama/qwen2.5-coder:7b"  # omp --help prints --model=<value>
+    for adapter in ("droid", "hermes"):
+        a = build_invocation(agent(adapter, model="local/model"), "x", None, WS, "read_only").argv
+        assert a[-2:] == ["-m", "local/model"]
+    assert "chat" in build_invocation(agent("hermes", model="m"), "x", None, WS, "read_only").argv
+
+
+def test_model_keeps_the_prompt_on_stdin():
+    inv = build_invocation(agent("omp", model="ollama/qwen"), INJECT, None, WS, "read_only")
+    assert all(INJECT not in x and "pwned" not in x for x in inv.argv)
+    assert INJECT in inv.stdin.decode()
+
+
+def test_model_is_absent_when_unset():
+    assert not any(x.startswith("--model") or x == "-m"
+                   for a in ALL for x in build_invocation(agent(a, **{"profile": "w"} if a == "hermes" else {}),
+                                                          "x", None, WS, "read_only").argv)
+
+
+@pytest.mark.parametrize("adapter", ["claude", "codex", "gemini", "pi"])
+def test_model_refused_where_the_flag_is_unverified(adapter):
+    with pytest.raises(ValueError, match="no verified model flag"):
+        agent(adapter, model="ollama/qwen")
+
+
+@pytest.mark.parametrize("bad", ["--model=x", "-m", "", "a b", "x" * 129, "/abs/path"])
+def test_model_id_validated(bad):
+    with pytest.raises(ValueError):
+        agent("omp", model=bad)

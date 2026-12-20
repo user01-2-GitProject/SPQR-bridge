@@ -11,7 +11,6 @@ import asyncio
 import collections
 import hashlib
 import json
-import os
 import secrets
 import shutil
 import sys
@@ -19,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .adapters import Invocation, build_invocation, parse_output
-from .config import AgentConfig, BridgeConfig
+from .config import AgentConfig, BridgeConfig, binary_present
 from .envpolicy import MAX_DEPTH, build_env, current_depth, scrub
 from .paths import PathPolicyError, PinnedDir, check_pinned, pin_workspace
 from .procs import ProcSpec, run_group
@@ -160,7 +159,7 @@ class Supervisor:
             raise BridgeError("unknown_agent", f"no agent {agent_id!r} in registry")
         if not agent.enabled:
             raise BridgeError("agent_disabled", f"agent {agent_id!r} is disabled by server policy")
-        if not (agent.binary.is_file() and os.access(agent.binary, os.X_OK)):
+        if not binary_present(agent):
             raise BridgeError("binary_missing", f"configured executable for {agent_id!r} not found")
         return agent
 
@@ -255,9 +254,8 @@ class Supervisor:
     async def _execute(self, job: _Job, tmp: Path) -> tuple[str, dict]:
         try:
             check_pinned(job.ws, self.s.allowed_roots, [self.s.state_dir])
-        except PathPolicyError as e:
-            msg = str(e)
-            return "failed", {"error": msg if msg.startswith("workspace_changed") else f"workspace_changed: {msg}"}
+        except PathPolicyError as e:  # check_pinned always prefixes workspace_changed
+            return "failed", {"error": str(e)}
         if job.stop.is_set():
             return self._stopped(job, started=False)
         tmp.mkdir(mode=0o700, exist_ok=True)
