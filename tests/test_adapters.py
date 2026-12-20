@@ -131,6 +131,12 @@ def test_scrub_secrets():
 # --- worker adapters: hermes, gemini, droid, pi -----------------------------
 
 
+@pytest.mark.parametrize("bad", ["-z", "--profile", ""])
+def test_hermes_profile_cannot_arrive_as_a_flag(bad):
+    with pytest.raises(ValueError, match="profile must be a name"):
+        agent("hermes", profile=bad)
+
+
 def test_hermes_argv_prompt_on_stdin_with_profile():
     a = build_invocation(agent("hermes", profile="worker"), "x", None, WS, "read_only").argv
     assert a[:3] == ["/opt/hermes", "--profile", "worker"]

@@ -94,6 +94,14 @@ class AgentConfig(_Strict):
     # holds the endpoint and credentials; this only names the model.
     model: str | None = None
 
+    @field_validator("profile")
+    @classmethod
+    def _profile_name(cls, v: str | None) -> str | None:
+        # --profile takes one value: refuse a value that a CLI parser could read as a flag.
+        if v is not None and (not v or v.startswith("-")):
+            raise ValueError("profile must be a name, not a flag")
+        return v
+
     @field_validator("model")
     @classmethod
     def _model_id(cls, v: str | None) -> str | None:
