@@ -33,6 +33,7 @@ allow_write = false             # write => --sandbox workspace-write (never dang
 adapter = "omp"
 binary = "/ABSOLUTE/PATH/TO/omp"
 enabled = false                 # no enforced file restriction; write is rejected by config validation
+# model = "ollama/qwen2.5-coder:7b"   # optional, any model the CLI can reach: --model=<value>
 
 [agents.hermes]
 adapter = "hermes"
@@ -40,6 +41,7 @@ binary = "/ABSOLUTE/PATH/TO/hermes"
 enabled = false                 # Hermes 1.0.0 has no enforced read-only lock; see the README table
 allow_write = false             # rejected by config validation for this adapter
 # profile = "hermes-worker"     # the operator picks their own worker profile name; unset = no --profile flag
+# model = "ollama/qwen2.5-coder:7b"   # optional; provider and --base-url stay in hermes config.yaml
 
 [agents.gemini]
 adapter = "gemini"
@@ -52,6 +54,7 @@ adapter = "droid"
 binary = "/ABSOLUTE/PATH/TO/droid"
 enabled = true
 allow_write = false             # read_only only: droid exec with its default autonomy level
+# model = "ollama/qwen2.5-coder:7b"   # optional: -m <id>
 
 [agents.pi]
 adapter = "pi"
