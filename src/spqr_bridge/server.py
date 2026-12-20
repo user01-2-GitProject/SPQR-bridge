@@ -18,7 +18,7 @@ from .config import AgentConfig, BridgeConfig, binary_present, load_config
 from .envpolicy import build_env, current_depth, scrub
 from .store import Store
 from .procs import ProcSpec, run_group
-from .supervisor import BridgeError, Supervisor
+from .supervisor import MAX_CONTEXT_CHARS, MAX_TASK_CHARS, BridgeError, Supervisor
 
 CAPABILITIES = {
     "claude": "Claude Code agent loop via `claude -p --output-format json`. read_only: --restricted, tools "
@@ -116,12 +116,15 @@ def build_server(cfg: BridgeConfig) -> MCPServer:
 
     @mcp.tool()
     async def start_task(
-        agent_id: str,
-        task: Annotated[str, Field(description="Bounded task instructions (sent on stdin, never as flags).")],
-        workspace: Annotated[str, Field(description="Absolute directory inside an allowed root; used as cwd.")],
-        context: Annotated[str | None, Field(description="Optional explicit context text.")] = None,
+        agent_id: Annotated[str, Field(max_length=32)],
+        task: Annotated[str, Field(max_length=MAX_TASK_CHARS,
+                                   description="Bounded task instructions (sent on stdin, never as flags).")],
+        workspace: Annotated[str, Field(max_length=4096,
+                                        description="Absolute directory inside an allowed root; used as cwd.")],
+        context: Annotated[str | None, Field(max_length=MAX_CONTEXT_CHARS,
+                                             description="Optional explicit context text.")] = None,
         access: Literal["read_only", "write"] = "read_only",
-        timeout_seconds: Annotated[int | None, Field(ge=1)] = None,
+        timeout_seconds: Annotated[int | None, Field(ge=1, le=4 * 3600)] = None,
         idempotency_key: Annotated[str | None, Field(max_length=128)] = None,
     ) -> dict[str, Any]:
         """Queue a task for an external agent and return its task_id immediately."""
@@ -129,13 +132,13 @@ def build_server(cfg: BridgeConfig) -> MCPServer:
                                                idempotency_key))
 
     @mcp.tool()
-    async def get_task(task_id: str,
+    async def get_task(task_id: Annotated[str, Field(max_length=64)],
                        wait_seconds: Annotated[float, Field(ge=0, le=10)] = 0) -> dict[str, Any]:
         """Get task state/result, optionally waiting up to wait_seconds (0..10) for completion."""
         return await _call(holder["sup"].wait(task_id, wait_seconds))
 
     @mcp.tool()
-    async def cancel_task(task_id: str) -> dict[str, Any]:
+    async def cancel_task(task_id: Annotated[str, Field(max_length=64)]) -> dict[str, Any]:
         """Cancel a queued or running task. Returns once its process group is gone. Idempotent."""
         return await _call(holder["sup"].cancel(task_id))
 

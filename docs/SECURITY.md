@@ -45,7 +45,8 @@ claimed for macOS or Windows.
 - **Bounds.** Timeout ≤ `max_timeout_seconds`; stdout capped at `max_output_bytes`. On cap, the
   process group is killed and the task fails with `output_limit_exceeded` (bytes past the cap are
   drained and discarded until the kill). stderr keeps only the last 4 KiB. `result_text` is cut at
-  `snippet_bytes`.
+  `snippet_bytes`. The tool schema caps caller input before it reaches the supervisor: task 100,000
+  chars, context 4,000,000, workspace 4096, agent_id 32 and task_id 64.
 - **Process groups and single-owner lifecycle.** Each agent starts in a new session. Timeout, cancel,
   output cap, graceful shutdown and even normal exit send SIGTERM to the group, wait
   `kill_grace_seconds`, then SIGKILL. Each job has one runner task that is never `Task.cancel`led.
