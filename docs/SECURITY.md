@@ -26,7 +26,8 @@ claimed for macOS or Windows.
   with the queued job. Just before spawn the bridge re-checks that the fd still points at the
   admitted path and that the path still names the same dev/ino, and rejects any change as
   `workspace_changed`. The child is launched with cwd `/proc/self/fd/<fd>` (fd passed via `pass_fds`),
-  so a path swap after the last check cannot redirect the launch. The agent inherits that one
+  so a path swap after the last check cannot redirect the launch. Codex's `-C` argument gets that
+  same fd path, never the caller's workspace string. The agent inherits that one
   directory fd. The fd is closed on duplicate/idempotent return, admission failure, cancel, completion
   and shutdown. This does **not** defeat a same-user process that moves the directory or an
   ancestor after launch. It is not a sandbox.

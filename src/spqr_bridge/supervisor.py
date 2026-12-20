@@ -194,7 +194,9 @@ class Supervisor:
         try:
             ws = pinned.path
             try:
-                inv = build_invocation(agent, task, context, ws, access)
+                # Codex's -C is argv: give it the pinned fd path, never the caller's string, so
+                # a path swap after the check cannot redirect it.
+                inv = build_invocation(agent, task, context, Path(pinned.launch_cwd), access)
             except ValueError as e:
                 raise BridgeError("access_denied", str(e)) from None
             req_hash = hashlib.sha256(
