@@ -150,6 +150,15 @@ async def test_readers_run_concurrently(make_sup):
     assert events[:2] == ["start", "start"]
 
 
+async def test_prompt_and_context_are_not_persisted(make_sup):
+    sup, ws, _ = make_sup()
+    secret, context = "PROMPT-SECRET-8c1f", "CONTEXT-SECRET-4a2e"
+    r = await sup.start("claude", f"FAKE_MODE=malformed {secret}", context, str(ws), "read_only")
+    j = await sup.wait(r["task_id"], 20)
+    row = json.dumps(sup.store.get(j["task_id"]))
+    assert secret not in row and context not in row
+
+
 async def test_idempotency(make_sup):
     sup, ws, _ = make_sup()
     a = await sup.start("claude", "hello", None, str(ws), "read_only", idempotency_key="k1")
