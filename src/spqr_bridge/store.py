@@ -11,7 +11,6 @@ import time
 from pathlib import Path
 
 TERMINAL = ("succeeded", "failed", "cancelled", "timed_out", "interrupted")
-ACTIVE = ("queued", "running")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -48,6 +47,8 @@ class StateLockError(RuntimeError):
 
 class Store:
     def __init__(self, state_dir: Path):
+        # Process-wide on purpose: SQLite creates its journal/wal files later, and those hold job
+        # data. Explicit modes below cover the paths this module creates itself.
         os.umask(0o077)
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)

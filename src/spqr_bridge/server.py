@@ -1,6 +1,7 @@
 """stdio MCP facade: list_agents, start_task, get_task, cancel_task, doctor."""
 
 import argparse
+import asyncio
 import os
 import sys
 from contextlib import asynccontextmanager
@@ -13,7 +14,7 @@ from pydantic import Field
 
 from . import __version__
 from .adapters import HELP_ARGV, expected_flags
-from .config import BridgeConfig, load_or_create_config
+from .config import AgentConfig, BridgeConfig, binary_present, load_config
 from .envpolicy import build_env, current_depth, scrub
 from .store import Store
 from .procs import ProcSpec, run_group
@@ -60,7 +61,7 @@ INSTRUCTIONS = (
 
 
 FLAGS_NOTE = ("help-text scan only: a flag missing from --help is not proof it is unsupported (Claude hides "
-              "--max-turns from help yet a live run accepted it). Live acceptance is proved only by a live smoke run (scripts/live_smoke.sh).")
+              "--max-turns from help yet a live run accepted it). Live acceptance is recorded in docs/VERIFICATION.md.")
 
 
 async def _probe(argv: list[str], timeout: float, env: dict[str, str]) -> tuple[int | None, str]:
@@ -102,17 +103,14 @@ def build_server(cfg: BridgeConfig) -> MCPServer:
     @mcp.tool()
     async def list_agents() -> dict[str, Any]:
         """List registered agents with policy, installation presence and readiness. Makes no model calls."""
-        agents = []
-        for aid, a in cfg.agents.items():
-            present = a.binary.is_file() and os.access(a.binary, os.X_OK)
-            agents.append({
-                "id": aid, "adapter": a.adapter, "enabled": a.enabled,
-                "access_modes": ["read_only", "write"] if a.allow_write else ["read_only"],
-                "capabilities": CAPABILITIES[a.adapter], "limitations": LIMITATIONS[a.adapter],
-                "description": a.description,
-                "readiness": {"configured_enabled": a.enabled, "binary_present": present,
-                              "live_verified_by_operator": a.live_verified, "provider_ready": PROVIDER_NOTE},
-            })
+        agents = [{
+            "id": aid, "adapter": a.adapter, "enabled": a.enabled,
+            "access_modes": ["read_only", "write"] if a.allow_write else ["read_only"],
+            "capabilities": CAPABILITIES[a.adapter], "limitations": LIMITATIONS[a.adapter],
+            "description": a.description, "model": a.model,
+            "readiness": {"configured_enabled": a.enabled, "binary_present": binary_present(a),
+                          "live_verified_by_operator": a.live_verified, "provider_ready": PROVIDER_NOTE},
+        } for aid, a in cfg.agents.items()]
         return {"agents": agents, "max_timeout_seconds": cfg.server.max_timeout_seconds,
                 "allowed_roots": [str(r) for r in cfg.server.allowed_roots]}
 
@@ -145,20 +143,23 @@ def build_server(cfg: BridgeConfig) -> MCPServer:
     async def doctor() -> dict[str, Any]:
         """Check executables, versions and required CLI flags. Never contacts a model/provider."""
         tmp = Path(holder["sup"].store.tmp_dir)
-        report = {}
-        for aid, a in cfg.agents.items():
-            env = build_env(tmp, [])
-            present = a.binary.is_file() and os.access(a.binary, os.X_OK)
+
+        async def check(a: AgentConfig) -> dict[str, Any]:
+            present = binary_present(a)
             entry: dict[str, Any] = {"adapter": a.adapter, "enabled": a.enabled, "binary_found": present,
                                      "live_verified_by_operator": a.live_verified, "provider_ready": PROVIDER_NOTE}
             if present:
+                env = build_env(tmp, [])
                 rc, out = await _probe([str(a.binary), "--version"], 5, env)
                 entry["version"] = scrub(out.strip()[:200]) if rc == 0 else f"unavailable ({scrub(out[:120])})"
                 rc, out = await _probe([str(a.binary), *HELP_ARGV[a.adapter]], 5, env)
                 entry["flags_not_advertised"] = (
                     [f for f in expected_flags(a) if f not in out] if rc == 0 else "help unavailable")
                 entry["flags_note"] = FLAGS_NOTE
-            report[aid] = entry
+            return entry
+
+        # Probes run together: one hung CLI costs its own 5 s timeout, not one timeout per agent.
+        report = dict(zip(cfg.agents, await asyncio.gather(*(check(a) for a in cfg.agents.values()))))
         return {"bridge_version": __version__, "model_requests_made": False, "depth": current_depth(),
                 "state_dir": str(cfg.server.state_dir), "max_concurrency": cfg.server.max_concurrency,
                 "agents": report}
@@ -174,7 +175,7 @@ def main(argv: list[str] | None = None) -> None:
     if not args.config:
         ap.error("--config is required")
     try:
-        cfg = load_or_create_config(args.config)
+        cfg = load_config(args.config)
     except ValueError as e:
         print(f"spqr-bridge: {e}", file=sys.stderr)
         sys.exit(2)
