@@ -75,7 +75,10 @@ def check_pinned(pinned: PinnedDir, allowed_roots: list[Path], exclude: list[Pat
         raise PathPolicyError("workspace_changed: admitted directory is gone") from None
     if actual != pinned.path or (st.st_dev, st.st_ino) != (pinned.dev, pinned.ino):
         raise PathPolicyError("workspace_changed: admitted directory was moved or replaced")
-    _check_policy(actual, allowed_roots, list(exclude))
+    try:
+        _check_policy(actual, allowed_roots, list(exclude))
+    except PathPolicyError as e:
+        raise PathPolicyError(f"workspace_changed: {e}") from None
 
 
 def pin_workspace(raw: str, allowed_roots: list[Path], exclude: list[Path] = ()) -> PinnedDir:

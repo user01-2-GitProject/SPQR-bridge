@@ -1,20 +1,28 @@
 """Trusted operator registry: TOML loaded once at server startup and validated strictly."""
 
-import json
+import os
 import re
-import shutil
 import tomllib
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-ADAPTERS = ("claude", "codex", "omp", "hermes", "gemini", "droid", "pi")
+# One list of adapter names: the literal below is the source, and ADAPTERS is derived from it, so a
+# new adapter cannot be accepted by one and rejected by the other.
+AdapterName = Literal["claude", "codex", "omp", "hermes", "gemini", "droid", "pi"]
+ADAPTERS: tuple[AdapterName, ...] = get_args(AdapterName)
 # Adapters with no enforced separation between read and write: allow_write is rejected.
 NO_WRITE_ADAPTERS = frozenset({"omp", "hermes", "gemini", "droid", "pi"})
-_MAX_CONFIG_BYTES = 1024 * 1024
+# Adapters whose installed --help advertises a model flag (omp 19.4.11, droid 1.31.0, hermes 1.0.0).
+# Every other adapter refuses `model`: a guessed flag could select nothing at best and a different
+# provider at worst. Add an adapter here only after reading its installed help text.
+MODEL_ADAPTERS = ("omp", "droid", "hermes")
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 _AGENT_ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+# A model id as the CLIs print it: "anthropic/claude-sonnet-4", "ollama/qwen2.5-coder:7b".
+# Must start with a letter or digit, so it can never arrive as a flag.
+_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
 
 
 class ConfigError(ValueError):
@@ -70,7 +78,7 @@ class ServerConfig(_Strict):
 
 
 class AgentConfig(_Strict):
-    adapter: Literal["claude", "codex", "omp", "hermes", "gemini", "droid", "pi"]
+    adapter: AdapterName
     binary: Path
     enabled: bool = False
     allow_write: bool = False
@@ -82,6 +90,23 @@ class AgentConfig(_Strict):
     description: str = ""
     # Hermes only: the worker profile each task runs under (optional, ignored by other adapters).
     profile: str | None = Field(default=None, max_length=64)
+    # Optional model id, including a local one ("ollama/qwen2.5-coder:7b"). The CLI's own config
+    # holds the endpoint and credentials; this only names the model.
+    model: str | None = None
+
+    @field_validator("model")
+    @classmethod
+    def _model_id(cls, v: str | None) -> str | None:
+        if v is not None and not _MODEL.match(v):
+            raise ValueError(f"model must be an id like 'ollama/qwen2.5-coder:7b', got {v[:32]!r}")
+        return v
+
+    @model_validator(mode="after")
+    def _model_needs_flag(self) -> "AgentConfig":
+        if self.model is not None and self.adapter not in MODEL_ADAPTERS:
+            raise ValueError(f"adapter {self.adapter!r} has no verified model flag; "
+                             f"model is accepted for: {', '.join(MODEL_ADAPTERS)}")
+        return self
 
     @field_validator("binary")
     @classmethod
@@ -94,8 +119,8 @@ class AgentConfig(_Strict):
     @classmethod
     def _env_names(cls, v: list[str]) -> list[str]:
         for name in v:
-            if not _ENV_NAME.fullmatch(name):
-                raise ValueError("env_passthrough entries must be variable NAMES only")
+            if not _ENV_NAME.match(name):
+                raise ValueError(f"env_passthrough entries must be variable NAMES only: {name[:16]!r}")
         return v
 
     @model_validator(mode="after")
@@ -113,88 +138,23 @@ class BridgeConfig(_Strict):
     @classmethod
     def _ids(cls, v: dict[str, AgentConfig]) -> dict[str, AgentConfig]:
         for k in v:
-            if not _AGENT_ID.fullmatch(k):
-                raise ValueError("invalid agent id")
+            if not _AGENT_ID.match(k):
+                raise ValueError(f"invalid agent id {k!r}")
         return v
+
+
+def binary_present(agent: AgentConfig) -> bool:
+    """True when the configured executable exists and is runnable. One check for list, doctor, start."""
+    return agent.binary.is_file() and os.access(agent.binary, os.X_OK)
 
 
 def load_config(path: str | Path) -> BridgeConfig:
     p = Path(path)
     try:
-        with p.open("rb") as config_file:
-            raw = config_file.read(_MAX_CONFIG_BYTES + 1)
-    except OSError:
-        raise ConfigError(f"cannot read config {p}") from None
-    if len(raw) > _MAX_CONFIG_BYTES:
-        raise ConfigError("config exceeds 1 MiB")
-    try:
-        data = tomllib.loads(raw.decode("utf-8"))
-    except UnicodeDecodeError:
-        raise ConfigError("config must be UTF-8") from None
-    except tomllib.TOMLDecodeError:
-        raise ConfigError("config is not valid TOML") from None
+        data = tomllib.loads(p.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise ConfigError(f"cannot read config {p}: {e}") from None
     try:
         return BridgeConfig.model_validate(data)
     except ValidationError as e:
-        # Pydantic details include raw values and arbitrary key names. Startup errors
-        # can be captured by MCP client logs, so report only the trusted error count.
-        raise ConfigError(f"config failed validation ({e.error_count()} errors)") from None
-
-
-def _default_config_data() -> dict:
-    home = Path.home()
-    agents = {}
-    for adapter in ADAPTERS:
-        found = shutil.which(adapter)
-        if found is None:
-            continue
-        entry = {
-            "adapter": adapter,
-            "binary": str(Path(found).resolve()),
-            "enabled": adapter not in {"omp", "hermes"},
-            "allow_write": False,
-        }
-        if adapter == "claude":
-            entry["max_budget_usd"] = 0.50
-        agents[adapter] = entry
-    return {
-        "server": {
-            "state_dir": str(home / ".local" / "state" / "spqr-bridge"),
-            "allowed_roots": [str(home)],
-        },
-        "agents": agents,
-    }
-
-
-def _render_toml(data: dict) -> str:
-    lines = [
-        "# Generated on first run. Edit freely; the bridge never overwrites this file.",
-        "# No secrets belong here: each agent CLI keeps its own sign-in.",
-        "",
-        "[server]",
-        f"state_dir = {json.dumps(data['server']['state_dir'])}",
-        f"allowed_roots = [{', '.join(json.dumps(r) for r in data['server']['allowed_roots'])}]",
-    ]
-    for agent_id, entry in data["agents"].items():
-        lines += ["", f"[agents.{agent_id}]"]
-        for key, value in entry.items():
-            rendered = json.dumps(value) if isinstance(value, str) else str(value).lower()
-            lines.append(f"{key} = {rendered}")
-    return "\n".join(lines) + "\n"
-
-
-def load_or_create_config(path: str | Path) -> BridgeConfig:
-    p = Path(path)
-    if p.exists():
-        return load_config(p)
-    data = _default_config_data()
-    try:
-        cfg = BridgeConfig.model_validate(data)
-    except ValidationError as e:
-        raise ConfigError(f"default config failed validation ({e.error_count()} errors)") from None
-    try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(_render_toml(data), encoding="utf-8")
-    except OSError:
-        pass
-    return cfg
+        raise ConfigError(str(e)) from None
