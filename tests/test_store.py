@@ -1,6 +1,7 @@
 """Slice 3: SQLite job store, private state, exclusive lock, restart recovery."""
 
 import stat
+import time
 
 import pytest
 
@@ -63,6 +64,21 @@ def test_idempotency_lookup(tmp_path):
     j = s.find_idempotent("k1")
     assert j["task_id"] == "a" and j["request_hash"] == "hashA"
     assert s.find_idempotent("missing") is None
+    s.close()
+
+
+def test_prune_keeps_newest_terminal_and_every_active(tmp_path):
+    s = Store(tmp_path / "state")
+    for i in range(5):
+        new_job(s, f"t{i}", "queued")
+        assert s.finish(f"t{i}", "succeeded")
+        time.sleep(0.002)  # distinct created_at, so "newest" is well defined
+    s.prune(2)
+    ids = {r["task_id"] for r in s.db.execute("SELECT task_id FROM jobs")}
+    assert ids == {"t3", "t4"}
+    new_job(s, "live", "running")
+    s.prune(0)  # a running job is never pruned, whatever the retention
+    assert {r["task_id"] for r in s.db.execute("SELECT task_id FROM jobs")} == {"live"}
     s.close()
 
 
