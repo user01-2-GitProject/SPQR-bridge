@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "spqr-bridge": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--locked",
+        "--project",
+        "${PLUGIN_ROOT}",
+        "spqr-bridge",
+        "--config",
+        "${PLUGIN_ROOT}/config/bridge.local.toml"
+      ],
+      "cwd": "${PLUGIN_ROOT}"
+    }
+  }
+}

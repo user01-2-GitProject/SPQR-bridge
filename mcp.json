@@ -1,0 +1,19 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "spqr-bridge": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--locked",
+        "--project",
+        "${PLUGIN_ROOT}",
+        "spqr-bridge",
+        "--config",
+        "${PLUGIN_ROOT}/config/bridge.local.toml"
+      ],
+      "cwd": "${PLUGIN_ROOT}"
+    }
+  }
+}

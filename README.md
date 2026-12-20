@@ -41,6 +41,19 @@ codex mcp add spqr-bridge -- uv run --project /absolute/path/to/SPQR-bridge spqr
 
 Start a new Codex session and run `/mcp` to confirm the server is connected.
 
+The repo root is also a Codex/ChatGPT plugin package (`plugin.json`, `mcp.json`,
+`.codex-plugin/plugin.json`, bundled skill) for the plugin directory's
+desktop-only route.
+
+### Gemini CLI extension
+
+```sh
+gemini extensions install https://github.com/user01-2-GitProject/SPQR-bridge
+```
+
+The root `gemini-extension.json` starts the same local server and loads
+`GEMINI.md` as context. Restart Gemini CLI after installing.
+
 ### Any other MCP client
 
 The server speaks MCP over stdio. Point your client at:
