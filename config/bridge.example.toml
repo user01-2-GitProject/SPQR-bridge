@@ -18,7 +18,7 @@ retain_jobs = 200               # older terminal records are pruned
 [agents.claude]
 adapter = "claude"
 binary = "/ABSOLUTE/PATH/TO/claude"
-enabled = true
+enabled = false                 # enable once a bounded live call completes
 allow_write = false             # set true only after verifying restricted edit mode yourself
 max_turns = 8
 max_budget_usd = 0.50
@@ -31,6 +31,13 @@ binary = "/ABSOLUTE/PATH/TO/codex"
 enabled = false                 # enable once a bounded live call completes
 allow_write = false             # write => --sandbox workspace-write (never danger-full-access)
 
+[agents.opencode]
+adapter = "command"
+binary = "/ABSOLUTE/PATH/TO/spqr-bridge/scripts/opencode-agent.py"
+enabled = false                 # enable once a bounded live call completes
+allow_write = false
+description = "OpenCode through the read-only bubblewrap worker wrapper."
+
 [agents.omp]
 adapter = "omp"
 binary = "/ABSOLUTE/PATH/TO/omp"
@@ -41,7 +48,15 @@ adapter = "hermes"
 binary = "/ABSOLUTE/PATH/TO/hermes"
 enabled = false                 # Hermes has no enforced read-only lock
 allow_write = false
+description = "Not confined; use only with throwaway scratch folders."
 # profile = "hermes-worker"
+
+[agents.agy]
+adapter = "command"
+binary = "/ABSOLUTE/PATH/TO/spqr-bridge/scripts/agy-agent.py"
+enabled = false                 # enable once a bounded live call completes
+allow_write = false
+description = "agy through the read-only bubblewrap worker wrapper."
 
 [agents.gemini]
 adapter = "gemini"

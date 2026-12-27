@@ -12,8 +12,8 @@ whichever agent runs the slot's command holds it.
 - **Credential:** `DIR/SLOT.token` (mode 0600). The launcher passes it on a pipe, so the token never
   appears in the client's config, argv, environment or MCP traffic. The client never sees it.
 - **Tools:** `list_agents`, `start_task`, `list_tasks`, `get_task`, `cancel_task`. Without `grant_id` a job is
-  read-only. jimmy issues wider scope per job as a grant id ("use grant fix-login").
-- **Stops are final:** `usage_exhausted`, retry/round caps and `no_progress` go back to jimmy.
+  read-only. The operator issues wider scope per job as a grant id ("use grant fix-login").
+- **Stops are final:** `usage_exhausted`, retry/round caps and `no_progress` go back to the operator.
 - **Shared owner (Phase 2, local only):** when `DIR/bridge.sock` exists, `scripts/spqr-v2 SLOT`
   becomes a thin forwarder to the `spqr-bridge` daemon, so every slot can be open at once and each
   still sees only its own jobs. Without the daemon it runs standalone, and only one client can
@@ -27,18 +27,22 @@ Defaults: `DIR` is `~/.config/spqr` (override with `SPQR_CONFIG_DIR`). `C` is
 be outside every `allowed_roots` entry, or v2 refuses to start; keep the token there too. Point
 clients at the script's real path, not a symlink, so it can find the repo's `.venv`.
 
-## Issue a slot (once, by jimmy)
+## Issue a slot (once, by the operator)
 
 ```sh
-cd "/home/jimmy/Projects (jimmy's)/SPQR"
-.venv/bin/python -m spqr_bridge.slot new caesar --agents claude --roots "/home/jimmy/Projects (jimmy's)/SPQR/workspaces"
+SPQR="/path/to/spqr-bridge"
+ROOTS="/path/to/spqr-workspaces"
+for spec in "claude-slot claude" "codex-slot codex" "opencode-slot opencode" "hermes-slot hermes" "agy-slot agy"; do
+  set -- $spec
+  "$SPQR/.venv/bin/python" -m spqr_bridge.slot new "$1" --agents "$2" --roots "$ROOTS"
+done
 ```
 
-This writes `~/.config/spqr/caesar.token` and prints a `[principals.caesar]` block. Paste the block
-into `~/.config/spqr/registry.toml` and `chmod 600` it. It never overwrites an existing token: to re-issue, delete
-`caesar.token` first and replace the old block.
+This writes one token per slot and prints one `[principals.<slot>]` block per slot. Paste all five
+blocks into `~/.config/spqr/registry.toml` and `chmod 600` it. The generated principals should keep
+`allow_write = false`. The command never overwrites an existing token.
 
-## Run the shared owner (once, by jimmy)
+## Run the shared owner (once, by the operator)
 
 ```sh
 "$SPQR/scripts/spqr-daemon" install      # writes ~/.config/systemd/user/spqr-bridge.service
@@ -52,17 +56,17 @@ A crash leaves `bridge.sock` behind; the next start removes it only after taking
 
 ## One command per client
 
-Below, `SPQR="/home/jimmy/Projects (jimmy's)/SPQR"`, and `caesar` is the slot.
+Below, `SPQR="/path/to/spqr-bridge"` and each client uses the matching slot issued above.
 
 **Hermes** (`~/.hermes/config.yaml`):
 
 ```yaml
 mcp_servers:
   spqr:
-    command: "/home/jimmy/Projects (jimmy's)/SPQR/scripts/spqr-v2"
-    args: ["caesar"]
+    command: "/path/to/spqr-bridge/scripts/spqr-v2"
+    args: ["hermes-slot"]
     env:
-      SPQR_CONFIG_DIR: "/home/jimmy/.config/spqr"
+      SPQR_CONFIG_DIR: "/path/to/spqr-config"
 ```
 
 Then `/reload-mcp` or restart Hermes.
@@ -70,18 +74,29 @@ Then `/reload-mcp` or restart Hermes.
 **Claude Code:**
 
 ```sh
-claude mcp add -s user spqr -- "$SPQR/scripts/spqr-v2" caesar
+claude mcp add -s user spqr -- "$SPQR/scripts/spqr-v2" claude-slot
 ```
 
 **Codex:**
 
 ```sh
-codex mcp add spqr -- "$SPQR/scripts/spqr-v2" caesar
+codex mcp add spqr -- "$SPQR/scripts/spqr-v2" codex-slot
 ```
 
-**OMP, or any other MCP client:** add a stdio server named `spqr` with command
-`$SPQR/scripts/spqr-v2` and args `["caesar"]`. If the client strips `HOME` from the environment,
-also set `SPQR_CONFIG_DIR=/home/jimmy/.config/spqr`.
+**OpenCode:** OpenCode has a per-user MCP command, checked with `opencode mcp add --help`:
+
+```sh
+opencode mcp add --global spqr --env "SPQR_CONFIG_DIR=${HOME}/.config/spqr" -- \
+  "$SPQR/scripts/spqr-v2" opencode-slot
+```
+
+**agy:** the checked `agy --help` output has no per-run or config option for MCP servers. Issue
+`agy-slot` for registry ownership, but do not claim that the agy CLI itself can be pointed at it;
+use a compatible MCP host if one is available.
+
+**Any other MCP client:** add a stdio server named `spqr` with command
+`$SPQR/scripts/spqr-v2` and the matching slot argument. If the client strips `HOME`, also set
+`SPQR_CONFIG_DIR=$HOME/.config/spqr`.
 
 Check it: ask the agent to call `list_agents`. If it fails, the reason is on stderr (client log)
 and, for auth failures, in `<state_dir>/auth-failures.log`.
