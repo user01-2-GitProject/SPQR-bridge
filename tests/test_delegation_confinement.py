@@ -203,6 +203,7 @@ os.execv(sys.executable, [sys.executable, "-I", "-c", "import sys\\n" + sys.argv
     result = subprocess.run([sys.executable, "-I", "-c", bootstrap, probe],
                             capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
+    assert "DeprecationWarning" not in result.stderr
 
 
 @pytest.mark.parametrize("access, expected", [

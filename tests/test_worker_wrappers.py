@@ -72,13 +72,13 @@ def run_wrapper(tmp_path: Path, kind: str, prompt: str, *, outside: Path | None 
                 missing_bwrap: bool = False, home: Path | None = None,
                 workspace: Path | None = None, socket_path: Path | None = None,
                 workspace_marker: Path | None = None, root_marker: Path | None = None,
-                home_secret: Path | None = None) -> subprocess.CompletedProcess[str]:
+                home_secret: Path | None = None, cli_dir: Path | None = None) -> subprocess.CompletedProcess[str]:
     home = home or tmp_path / "home"
     workspace = workspace or tmp_path / "workspace"
-    bin_dir = tmp_path / "bin"
+    bin_dir = cli_dir or tmp_path / "bin"
     home.mkdir(parents=True, exist_ok=True)
-    workspace.mkdir(exist_ok=True)
-    bin_dir.mkdir()
+    workspace.mkdir(parents=True, exist_ok=True)
+    bin_dir.mkdir(parents=True, exist_ok=True)
     if kind == "opencode":
         for relative in (".config/opencode", ".local/share/opencode", ".cache/opencode"):
             (home / relative).mkdir(parents=True, exist_ok=True)
@@ -223,7 +223,11 @@ def test_proxy_argv_filters_secret_service_calls():
     argv = _proxy_argv(7, "unix:path=/run/user/1000/bus", "/tmp/proxy/bus")
     assert "--filter" in argv
     assert "--see=org.freedesktop.secrets" in argv
-    assert "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.*@/org/freedesktop/secrets" in argv
+    assert "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.OpenSession@/org/freedesktop/secrets" in argv
+    assert "--call=org.freedesktop.secrets=org.freedesktop.Secret.Item.GetSecret@/org/freedesktop/secrets/collection/*" in argv
+    assert any(value.endswith("Properties.Get@/org/freedesktop/secrets/*") for value in argv)
+    assert any(value.endswith("Properties.GetAll@/org/freedesktop/secrets/*") for value in argv)
+    assert not any("systemd" in value or "/*/*" in value for value in argv)
     assert "--talk=org.freedesktop.secrets" not in argv
 
 
@@ -246,6 +250,167 @@ def test_wrapper_fails_clearly_without_bwrap(tmp_path):
     result = run_wrapper(tmp_path, "opencode", "inspect", missing_bwrap=True)
     assert result.returncode != 0
     assert "bwrap" in result.stderr.lower()
+
+
+def test_wrapper_shebang_imports_without_pydantic(tmp_path):
+    result = subprocess.run(
+        [str(WRAPPERS["opencode"])], input="", text=True, capture_output=True,
+        cwd=tmp_path, env={"HOME": str(tmp_path / "home"), "PATH": "/usr/local/bin:/usr/bin"},
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "pydantic" not in result.stderr.lower()
+
+
+def test_wrapper_refuses_workspace_equal_to_home(tmp_path):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from worker_sandbox import _validate_workspace
+
+    with pytest.raises(ValueError, match="protected home"):
+        _validate_workspace(tmp_path, tmp_path)
+
+
+def test_wrapper_refuses_cli_directly_in_home(tmp_path):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from worker_sandbox import _sandbox_argv
+
+    home = tmp_path / "home"
+    home.mkdir()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    cli = home / "opencode"
+    cli.write_text("#!/bin/sh\n")
+    with pytest.raises(ValueError, match="directly in home"):
+        _sandbox_argv("opencode", cli, workspace, (), "task", None, home)
+
+
+def test_wrapper_uses_open_cwd_and_creates_separate_workspace_parents(tmp_path):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from worker_sandbox import PRIVATE_HOME, _sandbox_argv
+
+    cli_root = tmp_path / "cli-tree" / "bin"
+    home = tmp_path / "home-tree"
+    workspace = tmp_path / "workspace-tree" / "project"
+    cli_root.mkdir(parents=True)
+    home.mkdir()
+    workspace.mkdir(parents=True)
+    cli = cli_root / "opencode"
+    cli.write_text("#!/bin/sh\n")
+    state = ((home / ".config/opencode", False),)
+    argv = _sandbox_argv("opencode", cli, workspace, state, "task", None, home)
+
+    workspace_bind = next(index for index, value in enumerate(argv)
+                          if value == str(workspace) and argv[index - 2:index] == ["--ro-bind", "."])
+    assert workspace_bind > argv.index("--dir")
+    assert argv.index("--dir") < workspace_bind
+    assert ["--chmod", "/usr"] not in [argv[index:index + 2] for index in range(len(argv) - 1)]
+    assert str(PRIVATE_HOME) in argv
+
+
+def test_system_cli_does_not_chmod_system_mount_ancestors():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from worker_sandbox import _cli_mounts
+
+    argv = []
+    _cli_mounts(argv, Path("/usr/bin/true"))
+    assert "--chmod" not in argv
+
+
+def test_opencode_cache_is_throwaway_and_agy_sessions_are_private(tmp_path):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from worker_sandbox import PRIVATE_HOME, _sandbox_argv, _state_bindings
+
+    home = tmp_path / "home"
+    workspace = tmp_path / "workspace"
+    (home / ".config/opencode").mkdir(parents=True)
+    (home / ".local/share/opencode").mkdir(parents=True)
+    (home / ".cache/opencode").mkdir(parents=True)
+    (home / ".gemini").mkdir()
+    (home / ".gemini/config.json").write_text("{}")
+    workspace.mkdir()
+    cli = tmp_path / "bin" / "opencode"
+    cli.parent.mkdir()
+    cli.write_text("#!/bin/sh\n")
+
+    opencode_state = _state_bindings("opencode", home)
+    assert (home / ".cache/opencode", True) not in opencode_state
+    opencode_argv = _sandbox_argv("opencode", cli, workspace, opencode_state, "task", None, home)
+    cache_index = opencode_argv.index(str(PRIVATE_HOME / ".cache/opencode"))
+    assert opencode_argv[cache_index - 1] == "--dir"
+
+    agy_state = _state_bindings("agy", home)
+    assert (home / ".gemini/config.json", False) in agy_state
+    assert (home / ".gemini", False) not in agy_state
+    assert (home / ".gemini/sessions", True) not in agy_state
+    agy_argv = _sandbox_argv("agy", cli, workspace, agy_state, "task", None, home)
+    assert str(PRIVATE_HOME / ".gemini/sessions") in agy_argv
+
+
+def test_sandbox_keeps_required_lifecycle_and_seccomp_guards(tmp_path):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from worker_sandbox import _BOOTSTRAP, _sandbox_argv
+
+    home = tmp_path / "home"
+    workspace = tmp_path / "workspace"
+    cli = tmp_path / "bin" / "opencode"
+    home.mkdir()
+    workspace.mkdir()
+    cli.parent.mkdir()
+    cli.write_text("#!/bin/sh\n")
+    argv = _sandbox_argv("opencode", cli, workspace, (), "task", "/tmp/proxy.sock", home)
+    assert "--unshare-pid" in argv
+    assert "--die-with-parent" in argv
+    assert "systemd" not in " ".join(argv)
+    assert "deny_keyring_syscalls()" in _BOOTSTRAP
+    assert "libseccomp.so.2" in _BOOTSTRAP
+
+
+def test_agy_refuses_to_start_without_proxy(monkeypatch):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import worker_sandbox
+
+    monkeypatch.setattr(worker_sandbox, "_read_task", lambda: ("task", None))
+    monkeypatch.setattr(worker_sandbox.shutil, "which",
+                        lambda name: "/usr/bin/bwrap" if name == "bwrap" else "/usr/bin/agy")
+    monkeypatch.setattr(worker_sandbox, "_proxy", lambda: None)
+    called = False
+
+    def fail_run(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("sandbox must not start without its proxy")
+
+    monkeypatch.setattr(worker_sandbox.subprocess, "run", fail_run)
+    assert worker_sandbox.run("agy") == 127
+    assert not called
+
+
+@pytest.mark.parametrize("kind", ["opencode", "agy"])
+@pytest.mark.parametrize("location", ["tmp", "repo"])
+def test_wrapper_handles_separate_cli_home_workspace_trees(tmp_path, kind, location):
+    if location == "tmp":
+        root = tmp_path / "trees"
+        root.mkdir()
+        result = run_wrapper(root, kind, "inspect", home=root / "home-tree",
+                             workspace=root / "workspace-tree" / "project",
+                             cli_dir=root / "cli-tree")
+    else:
+        with tempfile.TemporaryDirectory(dir=ROOT) as location_dir:
+            root = Path(location_dir)
+            result = run_wrapper(root, kind, "inspect", home=root / "home-tree",
+                                 workspace=root / "workspace-tree" / "project",
+                                 cli_dir=root / "cli-tree")
+    assert result.returncode == 0, result.stderr
+
+
+def test_worker_docs_describe_the_actual_boundary():
+    clients = (ROOT / "docs/CLIENTS.md").read_text()
+    security = (ROOT / "docs/SECURITY.md").read_text()
+    example = (ROOT / "config/bridge.example.toml").read_text()
+    assert "machine's loopback network" in clients
+    assert "machine's loopback network" in security
+    assert "machine loopback network" in example
+    assert 'agy mcp add spqr --env "SPQR_CONFIG_DIR=${SPQR_CONFIG_DIR}"' in clients
 
 
 def test_example_config_has_all_worker_entries():

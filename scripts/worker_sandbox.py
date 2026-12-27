@@ -11,10 +11,10 @@ from pathlib import Path
 
 
 try:
-    from spqr_bridge.confinement import _BOOTSTRAP
+    from spqr_bridge.bootstrap import _BOOTSTRAP
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-    from spqr_bridge.confinement import _BOOTSTRAP
+    from spqr_bridge.bootstrap import _BOOTSTRAP
 
 
 MAX_TASK_BYTES = 100_000
@@ -25,6 +25,8 @@ SYSTEM_PATHS = (
     "/etc/ssl/certs", "/etc/ssl/cert.pem", "/etc/ssl/openssl.cnf", "/etc/ca-certificates", "/etc/pki",
 )
 SYMLINK_PATHS = {"/bin", "/sbin", "/lib", "/lib64"}
+SYSTEM_MOUNT_ROOTS = tuple(Path(path) for path in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc",
+                                                    "/proc", "/dev", "/run", "/sys"))
 PROTECTED_HOME_PATHS = (
     ".aws", ".cache", ".claude", ".claude.json", ".codex", ".config", ".gemini", ".gnupg",
     ".hermes", ".local", ".netrc", ".npmrc", ".omp", ".pypirc", ".ssh",
@@ -42,6 +44,10 @@ def _paths_overlap(left: Path, right: Path) -> bool:
     return left == right or left.is_relative_to(right) or right.is_relative_to(left)
 
 
+def _is_system_path(path: Path) -> bool:
+    return any(path == root or path.is_relative_to(root) for root in SYSTEM_MOUNT_ROOTS)
+
+
 def _validate_workspace(workspace: Path, home: Path) -> None:
     protected = tuple((home / relative).resolve() for relative in PROTECTED_HOME_PATHS)
     if workspace == home or home.is_relative_to(workspace):
@@ -55,25 +61,21 @@ def _state_bindings(kind: str, home: Path) -> tuple[tuple[Path, bool], ...]:
         return tuple((home / relative, writable) for relative, writable in (
             (".config/opencode", False),
             (".local/share/opencode", True),
-            (".cache/opencode", True),
         ) if (home / relative).is_dir())
     gemini = home / ".gemini"
     if not gemini.is_dir():
         return ()
-    bindings = [(gemini, False)]
-    for relative in ("sessions", "tmp"):
-        path = gemini / relative
-        if path.is_dir():
-            bindings.append((path, True))
-    return tuple(bindings)
+    return tuple((path, False) for path in sorted(gemini.iterdir())
+                 if path.name not in {"sessions", "tmp"})
 
 
 def _private_dirs(targets: tuple[Path, ...]) -> list[Path]:
     directories = {PRIVATE_HOME}
     for target in targets:
-        current = target.parent
+        current = target
         while current != Path("/"):
-            directories.add(current)
+            if current not in (Path("/tmp"), Path("/run")):
+                directories.add(current)
             current = current.parent
     return sorted(directories, key=lambda path: (len(path.parts), str(path)))
 
@@ -83,7 +85,8 @@ def _readonly_ancestors(targets: tuple[Path, ...]) -> tuple[Path, ...]:
     for target in targets:
         current = target.parent
         while current not in (Path("/"), Path("/tmp"), PRIVATE_HOME):
-            ancestors.add(current)
+            if not _is_system_path(current):
+                ancestors.add(current)
             current = current.parent
     return tuple(sorted(ancestors, key=lambda path: (len(path.parts), str(path))))
 
@@ -93,11 +96,14 @@ def _proxy_argv(ready_fd: int, bus: str, socket: str) -> list[str]:
         shutil.which("xdg-dbus-proxy") or "xdg-dbus-proxy",
         f"--fd={ready_fd}", bus, socket, "--filter",
         "--see=org.freedesktop.secrets",
-        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.*@/org/freedesktop/secrets",
-        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Collection.*@/org/freedesktop/secrets/collection/*",
-        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Item.*@/org/freedesktop/secrets/collection/*/*",
-        "--call=org.freedesktop.secrets=org.freedesktop.DBus.Properties.*@/org/freedesktop/secrets/*",
-        "--call=org.freedesktop.secrets=org.freedesktop.DBus.Introspectable.*@/org/freedesktop/secrets/*",
+        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.OpenSession@/org/freedesktop/secrets",
+        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.SearchItems@/org/freedesktop/secrets",
+        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.Unlock@/org/freedesktop/secrets",
+        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.GetSecrets@/org/freedesktop/secrets",
+        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.ReadAlias@/org/freedesktop/secrets",
+        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Item.GetSecret@/org/freedesktop/secrets/collection/*",
+        "--call=org.freedesktop.secrets=org.freedesktop.DBus.Properties.Get@/org/freedesktop/secrets/*",
+        "--call=org.freedesktop.secrets=org.freedesktop.DBus.Properties.GetAll@/org/freedesktop/secrets/*",
     ]
 
 
@@ -138,9 +144,9 @@ def _system_mounts(command: list[str]) -> None:
 def _cli_mounts(command: list[str], cli: Path) -> None:
     resolved = cli.resolve(strict=True)
     directories = {cli.parent, resolved.parent}
-    command.extend([arg for directory in _private_dirs(tuple(directories)) for arg in ("--dir", str(directory))])
     for directory in sorted(directories, key=str):
-        command += ["--ro-bind", str(directory), str(directory)]
+        if not _is_system_path(directory):
+            command += ["--ro-bind", str(directory), str(directory)]
     for directory in _readonly_ancestors(tuple(directories)):
         command += ["--chmod", "0555", str(directory)]
 
@@ -148,23 +154,35 @@ def _cli_mounts(command: list[str], cli: Path) -> None:
 def _sandbox_argv(kind: str, cli: Path, workspace: Path, state: tuple[tuple[Path, bool], ...],
                   task: str, proxy_socket: str | None, home: Path) -> list[str]:
     _validate_workspace(workspace, home)
+    resolved_cli = cli.resolve(strict=True)
+    if cli.parent == home or resolved_cli.parent == home:
+        raise ValueError("CLI must not be placed directly in home")
     command = [
         shutil.which("bwrap") or "",
         "--die-with-parent", "--new-session", "--unshare-pid",
         "--tmpfs", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
         "--dir", "/run/spqr-seed",
     ]
+    state_targets = tuple(PRIVATE_HOME / source.relative_to(home) for source, _ in state if source.is_dir())
+    private_targets = state_targets
+    if kind == "opencode":
+        private_targets += (PRIVATE_HOME / ".cache/opencode",)
+    if kind == "agy":
+        private_targets += (PRIVATE_HOME / ".gemini", PRIVATE_HOME / ".gemini/sessions",
+                            PRIVATE_HOME / ".gemini/tmp")
+    cli_directories = (cli.parent, resolved_cli.parent)
+    command.extend([arg for directory in _private_dirs((workspace, *cli_directories, *private_targets))
+                    for arg in ("--dir", str(directory))])
     _system_mounts(command)
     _cli_mounts(command, cli)
     for directory in _readonly_ancestors((workspace,)):
         command += ["--chmod", "0555", str(directory)]
-    targets = tuple(PRIVATE_HOME / source.relative_to(home) for source, _ in state)
-    for target in targets:
-        command += ["--dir", str(target)]
     for source, writable in state:
         target = PRIVATE_HOME / source.relative_to(home)
         command += ["--bind" if writable else "--ro-bind", str(source), str(target)]
-    command += ["--ro-bind", str(workspace), str(workspace), "--dir", str(PRIVATE_HOME),
+    if kind == "agy":
+        command += ["--chmod", "0555", str(PRIVATE_HOME / ".gemini")]
+    command += ["--ro-bind", ".", str(workspace),
                 "--chdir", str(workspace),
                 "--setenv", "HOME", str(PRIVATE_HOME), "--setenv", "PATH", "/usr/bin:/bin",
                 "--setenv", "TMPDIR", "/tmp", "--setenv", "CODEX_HOME", str(PRIVATE_HOME / ".codex")]
