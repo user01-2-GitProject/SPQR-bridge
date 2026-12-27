@@ -63,6 +63,8 @@ async def test_job_mcp_result_fields_without_socket():
             raise ForwardError("unknown_task: task not found")
 
     async with Client(build_forward_server(StubForwarder(), job_scoped=True)) as client:
+        tools = {tool.name for tool in (await client.list_tools()).tools}
+        assert "list_tasks" not in tools
         started = await client.call_tool("start_task", {"agent_id": "codex", "task": "2", "workspace": "/job"})
         assert not started.is_error
         assert started.structured_content == child
@@ -70,6 +72,7 @@ async def test_job_mcp_result_fields_without_socket():
         assert not got.is_error
         assert got.structured_content == completed
         assert (await client.call_tool("get_task", {"task_id": "other"})).is_error
+        assert (await client.call_tool("list_tasks", {})).is_error
 
 
 async def test_job_socket_authentication_and_cleanup(socket_dir):

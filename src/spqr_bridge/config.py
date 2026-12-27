@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import json
+import os
 import shutil
 import sys
 import sysconfig
@@ -272,7 +273,9 @@ def load_or_create_config(path: str | Path) -> BridgeConfig:
         raise ConfigError(f"default config failed validation ({e.error_count()} errors)") from None
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(_render_toml(data), encoding="utf-8")
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as config_file:
+            config_file.write(_render_toml(data))
     except OSError:
         pass
     cfg._config_path = p.absolute()

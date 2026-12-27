@@ -49,3 +49,13 @@ def test_unwritable_config_location_still_starts(tmp_path, monkeypatch):
     blocker.write_text("not a directory")
     cfg = load_or_create_config(blocker / "bridge.local.toml")
     assert cfg.agents["claude"].enabled is True
+
+
+def test_dangling_config_symlink_is_not_followed(tmp_path, monkeypatch):
+    _fake_which(monkeypatch, {"claude"})
+    target = tmp_path / "missing.toml"
+    path = tmp_path / "bridge.local.toml"
+    path.symlink_to(target)
+    load_or_create_config(path)
+    assert not target.exists()
+    assert path.is_symlink()

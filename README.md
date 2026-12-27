@@ -87,7 +87,7 @@ The portable delegation workflow is in `skills/spqr-agent-delegation/SKILL.md`.
   is deferred. There are no automatic retries or fallback.
 - `doctor`'s `flags_not_advertised` only scans help text. A listed flag may still be accepted (live
   Claude runs accept `--max-turns`). Only a live smoke proves acceptance.
-- OMP's JSON output format is unverified, so its parsing is best-effort. OMP is disabled.
+- OMP uses `--mode text`, so its output parsing is best-effort. OMP is disabled.
 - Results are untrusted text. Verify files and tests independently.
 
 Docs: `PLAN.md`, `docs/RESEARCH.md`, `docs/SECURITY.md`, `docs/VERIFICATION.md`.

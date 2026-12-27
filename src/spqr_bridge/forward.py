@@ -190,10 +190,11 @@ def build_forward_server(forwarder: Forwarder, *, job_scoped: bool = False) -> M
                                         "context": context, "access": access, "timeout_seconds": timeout_seconds,
                                         "idempotency_key": idempotency_key, "grant_id": grant_id})
 
-    @mcp.tool()
-    async def list_tasks(limit: Annotated[int, Field(strict=True, ge=1, le=100)] = 20) -> dict[str, Any]:
-        """Recover IDs and status for your recent jobs, without exposing prompts or results."""
-        return await call("list_tasks", {"limit": limit})
+    if not job_scoped:
+        @mcp.tool()
+        async def list_tasks(limit: Annotated[int, Field(strict=True, ge=1, le=100)] = 20) -> dict[str, Any]:
+            """Recover IDs and status for your recent jobs, without exposing prompts or results."""
+            return await call("list_tasks", {"limit": limit})
 
     @mcp.tool()
     async def get_task(task_id: str, wait_seconds: Annotated[float, Field(ge=0, le=10)] = 0) -> dict[str, Any]:
