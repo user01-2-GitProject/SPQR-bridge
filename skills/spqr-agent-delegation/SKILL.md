@@ -1,6 +1,6 @@
 ---
 name: spqr-agent-delegation
-description: Delegate scoped tasks through SPQR to registered external agent runtimes, track their results, and use the shared Library. Applies to authenticated SPQR MCP clients; installing this skill grants no authority.
+description: Delegate scoped tasks through SPQR to registered external agent runtimes, including Claude Code, Codex, Gemini, Droid, pi, OMP and Hermes, then verify results independently. Installing this skill grants no authority.
 ---
 
 # SPQR agent delegation
@@ -52,3 +52,4 @@ Verify returned claims through files and appropriate checks. Report the task ID,
 terminal state, deliverables, validation and Library references. A successful command exit
 does not prove the work is correct. Generic command adapters do not provide native usage
 metrics or filesystem confinement unless their configured runtime provides it.
+
