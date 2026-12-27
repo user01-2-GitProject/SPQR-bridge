@@ -105,6 +105,7 @@ def _proxy_argv(ready_fd: int, bus: str, socket: str) -> list[str]:
         "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.Unlock@/org/freedesktop/secrets",
         "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.GetSecrets@/org/freedesktop/secrets",
         "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.ReadAlias@/org/freedesktop/secrets",
+        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Collection.SearchItems@/org/freedesktop/secrets/*",
         "--call=org.freedesktop.secrets=org.freedesktop.Secret.Item.GetSecret@/org/freedesktop/secrets/collection/*",
         "--call=org.freedesktop.secrets=org.freedesktop.DBus.Properties.Get@/org/freedesktop/secrets/*",
         "--call=org.freedesktop.secrets=org.freedesktop.DBus.Properties.GetAll@/org/freedesktop/secrets/*",

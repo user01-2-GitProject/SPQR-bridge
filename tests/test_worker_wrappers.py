@@ -224,6 +224,7 @@ def test_proxy_argv_filters_secret_service_calls():
     assert "--filter" in argv
     assert "--see=org.freedesktop.secrets" in argv
     assert "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.OpenSession@/org/freedesktop/secrets" in argv
+    assert "--call=org.freedesktop.secrets=org.freedesktop.Secret.Collection.SearchItems@/org/freedesktop/secrets/*" in argv
     assert "--call=org.freedesktop.secrets=org.freedesktop.Secret.Item.GetSecret@/org/freedesktop/secrets/collection/*" in argv
     assert any(value.endswith("Properties.Get@/org/freedesktop/secrets/*") for value in argv)
     assert any(value.endswith("Properties.GetAll@/org/freedesktop/secrets/*") for value in argv)
