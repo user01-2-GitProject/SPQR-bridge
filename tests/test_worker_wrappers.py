@@ -326,7 +326,7 @@ def test_opencode_cache_is_throwaway_and_agy_sessions_are_private(tmp_path):
     (home / ".local/share/opencode").mkdir(parents=True)
     (home / ".cache/opencode").mkdir(parents=True)
     (home / ".gemini").mkdir()
-    (home / ".gemini/config.json").write_text("{}")
+    (home / ".gemini/config").write_text("{}")
     workspace.mkdir()
     cli = tmp_path / "bin" / "opencode"
     cli.parent.mkdir()
@@ -339,11 +339,12 @@ def test_opencode_cache_is_throwaway_and_agy_sessions_are_private(tmp_path):
     assert opencode_argv[cache_index - 1] == "--dir"
 
     agy_state = _state_bindings("agy", home)
-    assert (home / ".gemini/config.json", False) in agy_state
+    assert (home / ".gemini/config", False) in agy_state
     assert (home / ".gemini", False) not in agy_state
     assert (home / ".gemini/sessions", True) not in agy_state
     agy_argv = _sandbox_argv("agy", cli, workspace, agy_state, "task", None, home)
     assert str(PRIVATE_HOME / ".gemini/sessions") in agy_argv
+    assert str(PRIVATE_HOME / ".gemini/antigravity-cli") in agy_argv
 
 
 def test_sandbox_keeps_required_lifecycle_and_seccomp_guards(tmp_path):

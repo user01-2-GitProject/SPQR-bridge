@@ -56,7 +56,7 @@ adapter = "command"
 binary = "/ABSOLUTE/PATH/TO/spqr-bridge/scripts/agy-agent.py"
 enabled = false                 # enable once a bounded live call completes
 allow_write = false
-description = "agy through an empty-root bubblewrap worker with --no-server and a read-only Secret Service proxy; its prompt is visible in the process list, .gemini settings stay read-only, writable sessions/tmp are private, and it shares the machine loopback network."
+description = "agy through an empty-root bubblewrap worker with --no-server and a read-only Secret Service proxy; its prompt is visible in the process list, login/config files stay read-only, agy state is private, and it shares the machine loopback network."
 
 [agents.gemini]
 adapter = "gemini"

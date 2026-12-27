@@ -32,6 +32,10 @@ PROTECTED_HOME_PATHS = (
     ".hermes", ".local", ".netrc", ".npmrc", ".omp", ".pypirc", ".ssh",
 )
 AGY_MODEL = "gemini-4-hydrogen-high"
+AGY_READ_ONLY_NAMES = frozenset({
+    "config", "google_accounts.json", "installation_id", "oauth_creds.json",
+    "settings.json", "trustedFolders.json",
+})
 AGY_SETTINGS = json.dumps({
     "permissions": {
         "allow": ["read_file(*)"],
@@ -66,7 +70,7 @@ def _state_bindings(kind: str, home: Path) -> tuple[tuple[Path, bool], ...]:
     if not gemini.is_dir():
         return ()
     return tuple((path, False) for path in sorted(gemini.iterdir())
-                 if path.name not in {"sessions", "tmp"})
+                 if path.name in AGY_READ_ONLY_NAMES)
 
 
 def _private_dirs(targets: tuple[Path, ...]) -> list[Path]:
@@ -169,7 +173,7 @@ def _sandbox_argv(kind: str, cli: Path, workspace: Path, state: tuple[tuple[Path
         private_targets += (PRIVATE_HOME / ".cache/opencode",)
     if kind == "agy":
         private_targets += (PRIVATE_HOME / ".gemini", PRIVATE_HOME / ".gemini/sessions",
-                            PRIVATE_HOME / ".gemini/tmp")
+                            PRIVATE_HOME / ".gemini/tmp", PRIVATE_HOME / ".gemini/antigravity-cli")
     cli_directories = (cli.parent, resolved_cli.parent)
     command.extend([arg for directory in _private_dirs((workspace, *cli_directories, *private_targets))
                     for arg in ("--dir", str(directory))])

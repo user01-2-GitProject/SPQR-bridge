@@ -105,10 +105,10 @@ process list. The wrapper hides the host home and `/run`, but agy signs in throu
 and item properties, including `GetSecret`; it does not permit item creation, deletion or writes.
 The proxy is required, and the wrapper refuses to run if it is unavailable.
 
-The wrapper uses only entries present directly under `.gemini` in a private worker home, binds
-those existing entries read-only, and gives the worker private writable `sessions` and `tmp`
+The wrapper binds only the login/config entries needed from `.gemini` into a private worker home,
+read-only, and gives the worker private writable `antigravity-cli`, `sessions` and `tmp`
 directories. Missing writable directories are created only in that throwaway home; host settings,
-MCP files and plugin files are never writable by the job.
+MCP files, plugin files and agy logs/databases are never writable by the job.
 
 **Any other MCP client:** add a stdio server named `spqr` with command
 `$SPQR/scripts/spqr-v2` and the matching slot argument. If the client strips `HOME`, also set
