@@ -122,9 +122,10 @@ checkout first: tests can execute workspace code. The check is never supplied by
 agent or exposed as an MCP tool. Use the slot that owns the task.
 
 ```sh
+SLOT=codex-slot
 "$SPQR/.venv/bin/python" -m spqr_bridge.verify_dispatch \
   --socket "$HOME/.config/spqr/bridge.sock" \
-  --token-file "$HOME/.config/spqr/caesar.token" \
+  --token-file "$HOME/.config/spqr/$SLOT.token" \
   --check-id unit-tests t_YOUR_TASK_ID -- "$SPQR/.venv/bin/python" -m pytest -q \
   > dispatch-seal.json
 ```
