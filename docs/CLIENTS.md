@@ -32,9 +32,10 @@ clients at the script's real path, not a symlink, so it can find the repo's `.ve
 ```sh
 SPQR="/path/to/spqr-bridge"
 ROOTS="/path/to/spqr-workspaces"
+SPQR_CONFIG_DIR="${SPQR_CONFIG_DIR:-$HOME/.config/spqr}"
 for spec in "claude-slot claude" "codex-slot codex" "opencode-slot opencode" "hermes-slot hermes" "agy-slot agy"; do
   set -- $spec
-  "$SPQR/.venv/bin/python" -m spqr_bridge.slot new "$1" --agents "$2" --roots "$ROOTS"
+  "$SPQR/.venv/bin/python" -m spqr_bridge.slot new "$1" --dir "$SPQR_CONFIG_DIR" --agents "$2" --roots "$ROOTS"
 done
 ```
 
@@ -90,9 +91,20 @@ opencode mcp add --global spqr --env "SPQR_CONFIG_DIR=${HOME}/.config/spqr" -- \
   "$SPQR/scripts/spqr-v2" opencode-slot
 ```
 
-**agy:** the checked `agy --help` output has no per-run or config option for MCP servers. Issue
-`agy-slot` for registry ownership, but do not claim that the agy CLI itself can be pointed at it;
-use a compatible MCP host if one is available.
+**agy:** agy supports a per-user MCP command:
+
+```sh
+SPQR_CONFIG_DIR="$HOME/.config/spqr" agy mcp add spqr "$SPQR/scripts/spqr-v2" agy-slot
+```
+
+The worker wrapper starts agy with `--no-server`, `--sandbox`, the read-only deny rules,
+`--model gemini-4-hydrogen-high`, and `--add-dir` for the workspace. Its prompt is visible in the
+process list. The wrapper hides the host home and `/run`, but agy signs in through a filtered
+`org.freedesktop.secrets` D-Bus proxy; the proxy still permits agy to request any secret in the
+keyring. The proxy is required, and the wrapper refuses to run if it is unavailable.
+
+Without a live agy run, the wrapper assumes `.gemini` configuration files are read-only and only
+`.gemini/sessions` and `.gemini/tmp` need writes. Verify those paths before enabling the worker.
 
 **Any other MCP client:** add a stdio server named `spqr` with command
 `$SPQR/scripts/spqr-v2` and the matching slot argument. If the client strips `HOME`, also set

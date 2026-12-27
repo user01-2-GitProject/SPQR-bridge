@@ -36,7 +36,7 @@ adapter = "command"
 binary = "/ABSOLUTE/PATH/TO/spqr-bridge/scripts/opencode-agent.py"
 enabled = false                 # enable once a bounded live call completes
 allow_write = false
-description = "OpenCode through the read-only bubblewrap worker wrapper."
+description = "OpenCode through an empty-root bubblewrap worker: private HOME, read-only config, writable data/cache, and no shared server."
 
 [agents.omp]
 adapter = "omp"
@@ -56,7 +56,7 @@ adapter = "command"
 binary = "/ABSOLUTE/PATH/TO/spqr-bridge/scripts/agy-agent.py"
 enabled = false                 # enable once a bounded live call completes
 allow_write = false
-description = "agy through the read-only bubblewrap worker wrapper."
+description = "agy through an empty-root bubblewrap worker with --no-server and a filtered Secret Service proxy; its prompt is visible in the process list and it may request any keyring secret. Assumes only .gemini/sessions and .gemini/tmp need writes."
 
 [agents.gemini]
 adapter = "gemini"
