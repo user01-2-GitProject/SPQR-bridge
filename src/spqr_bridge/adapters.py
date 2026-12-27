@@ -70,6 +70,7 @@ def compose_prompt(task: str, context: str | None) -> bytes:
 
 
 OMP_SCRATCH = ("agent/sessions", "logs", "run", "cache")
+OMP_READONLY = ("config.yml", "extensions", "memories", "skill-descriptions.db")
 
 
 def omp_sandbox_argv(agent: AgentConfig, workspace: Path, access: str) -> list[str]:
@@ -82,6 +83,15 @@ def omp_sandbox_argv(agent: AgentConfig, workspace: Path, access: str) -> list[s
          "--setenv", "TMPDIR", "/tmp"]
     if omp_home.is_dir():
         a += ["--ro-bind", str(omp_home), str(omp_home)]
+        agent_dir = omp_home / "agent"
+        if agent_dir.is_dir():
+            # omp refreshes OAuth logins into agent/agent.db (SQLite, which needs its directory
+            # writable for -wal/-shm files). Its config and extensions stay read-only so a job
+            # cannot change how omp behaves outside the sandbox.
+            a += ["--bind", str(agent_dir), str(agent_dir)]
+            for ro in OMP_READONLY:
+                if (agent_dir / ro).exists():
+                    a += ["--ro-bind", str(agent_dir / ro), str(agent_dir / ro)]
         for sub in OMP_SCRATCH:
             if (omp_home / sub).is_dir():
                 a += ["--tmpfs", str(omp_home / sub)]
@@ -117,7 +127,9 @@ def build_invocation(agent: AgentConfig, task: str, context: str | None, workspa
     elif agent.adapter == "omp":
         if access == "write" and agent.sandbox is None:
             raise ValueError("omp has no enforced file restriction; write is unsupported")
-        argv = [b, "-p", "--mode", "json"]
+        # text mode prints only the final answer; json mode streams every thinking delta and
+        # blew through max_output_bytes on long jobs.
+        argv = [b, "-p", "--mode", "text"]
         if agent.model:
             argv += ["--model", agent.model]
         if access == "write":
@@ -268,6 +280,18 @@ def _parse_omp(out: bytes) -> ParseResult:
     return ParseResult(False, "", "malformed_output: empty output")
 
 
+def _parse_omp_any(out: bytes) -> ParseResult:
+    """omp now runs in text mode (final answer only); keep reading the old JSON event stream."""
+    first = out.lstrip()[:1]
+    if first == b"{":
+        try:
+            if isinstance(json.loads(out.lstrip().split(b"\n", 1)[0]).get("type"), str):
+                return _parse_omp(out)
+        except ValueError:
+            pass
+    return _parse_text(out)
+
+
 # Phrases backends use when an account's usage window/quota is spent. Matched only on runs the
 # backend itself reported as failed, never on a successful answer. Best effort: unrecognised
 # exhaustion stays `failed`. (Unrelated to USAGE_KEYS above, which are token counts.)
@@ -288,7 +312,7 @@ def _parse_text(out: bytes) -> ParseResult:
 
 
 def parse_output(adapter: str, out: bytes, returncode: int) -> ParseResult:
-    r = {"claude": _parse_claude, "codex": _parse_codex, "omp": _parse_omp,
+    r = {"claude": _parse_claude, "codex": _parse_codex, "omp": _parse_omp_any,
          "command": _parse_text}[adapter](out)
     if returncode != 0:
         detail = r.error or "backend reported no error detail"
