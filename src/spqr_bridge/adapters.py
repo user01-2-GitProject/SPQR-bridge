@@ -419,7 +419,7 @@ def _parse_omp_any(out: bytes) -> ParseResult:
 # exhaustion stays `failed`. (Unrelated to USAGE_KEYS above, which are token counts.)
 USAGE_EXHAUSTED = re.compile(
     r"usage limit|hit your (?:usage )?limit|usage_limit_reached|out of (?:extra )?usage|"
-    r"quota (?:exceeded|exhausted)|insufficient_quota|weekly limit", re.IGNORECASE)
+    r"quota (?:exceeded|exhausted|reached)|insufficient_quota|weekly limit", re.IGNORECASE)
 
 
 def is_usage_exhausted(pr: "ParseResult", stderr_tail: str | None) -> bool:

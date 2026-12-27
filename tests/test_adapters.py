@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from spqr_bridge.adapters import HELP_ARGV, REQUIRED_FLAGS, ParseResult, build_invocation, parse_output
+from spqr_bridge.adapters import (
+    HELP_ARGV, REQUIRED_FLAGS, ParseResult, build_invocation, is_usage_exhausted, parse_output,
+)
 from spqr_bridge.config import ADAPTERS, AgentConfig
 from spqr_bridge.envpolicy import scrub
 
@@ -280,3 +282,8 @@ def test_parse_omp_text_mode_returns_final_answer():
     r = parse_output("omp", b"Created hello.txt.\n{\"result\": \"not this\"}\n", 0)
     assert r.ok and r.text.startswith("Created hello.txt.") and "not this" in r.text
     assert not parse_output("omp", b"", 0).ok
+
+
+def test_agy_quota_message_counts_as_usage_exhausted():
+    stderr = "error: Individual quota reached. Please upgrade your subscription to increase your limits."
+    assert is_usage_exhausted(ParseResult(ok=False, text="", error="exit 3"), stderr)

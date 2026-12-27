@@ -221,15 +221,16 @@ def test_proxy_argv_filters_secret_service_calls():
     from worker_sandbox import _proxy_argv
 
     argv = _proxy_argv(7, "unix:path=/run/user/1000/bus", "/tmp/proxy/bus")
-    assert "--filter" in argv
-    assert "--see=org.freedesktop.secrets" in argv
-    assert "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.OpenSession@/org/freedesktop/secrets" in argv
-    assert "--call=org.freedesktop.secrets=org.freedesktop.Secret.Collection.SearchItems@/org/freedesktop/secrets/*" in argv
-    assert "--call=org.freedesktop.secrets=org.freedesktop.Secret.Item.GetSecret@/org/freedesktop/secrets/collection/*" in argv
-    assert any(value.endswith("Properties.Get@/org/freedesktop/secrets/*") for value in argv)
-    assert any(value.endswith("Properties.GetAll@/org/freedesktop/secrets/*") for value in argv)
-    assert not any("systemd" in value or "/*/*" in value for value in argv)
-    assert "--talk=org.freedesktop.secrets" not in argv
+    root = "/org/freedesktop/secrets"
+    allowed = {
+        f"Secret.Service.OpenSession@{root}", f"Secret.Service.SearchItems@{root}",
+        f"Secret.Service.Unlock@{root}", f"Secret.Service.GetSecrets@{root}",
+        f"Secret.Service.ReadAlias@{root}", f"Secret.Collection.SearchItems@{root}/*",
+        f"Secret.Item.GetSecret@{root}/collection/*",
+        f"DBus.Properties.Get@{root}/*", f"DBus.Properties.GetAll@{root}/*",
+    }
+    assert argv[4:6] == ["--filter", "--see=org.freedesktop.secrets"]
+    assert set(argv[6:]) == {f"--call=org.freedesktop.secrets=org.freedesktop.{rule}" for rule in allowed}
 
 
 @pytest.mark.parametrize("kind", ["opencode", "agy"])
@@ -412,7 +413,7 @@ def test_worker_docs_describe_the_actual_boundary():
     assert "machine's loopback network" in clients
     assert "machine's loopback network" in security
     assert "machine loopback network" in example
-    assert 'agy mcp add spqr --env "SPQR_CONFIG_DIR=${SPQR_CONFIG_DIR}"' in clients
+    assert 'agy mcp add --env "SPQR_CONFIG_DIR=${SPQR_CONFIG_DIR:-$HOME/.config/spqr}" spqr' in clients
 
 
 def test_example_config_has_all_worker_entries():

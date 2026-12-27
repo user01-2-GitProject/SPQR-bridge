@@ -95,14 +95,15 @@ opencode mcp add --global spqr --env "SPQR_CONFIG_DIR=${HOME}/.config/spqr" -- \
 **agy:** agy supports a per-user MCP command:
 
 ```sh
-agy mcp add spqr --env "SPQR_CONFIG_DIR=${SPQR_CONFIG_DIR}" "$SPQR/scripts/spqr-v2" agy-slot
+agy mcp add --env "SPQR_CONFIG_DIR=${SPQR_CONFIG_DIR:-$HOME/.config/spqr}" spqr \
+  "$SPQR/scripts/spqr-v2" agy-slot
 ```
 
 The worker wrapper starts agy with `--no-server`, `--sandbox`, the read-only deny rules,
 `--model gemini-4-hydrogen-high`, and `--add-dir` for the workspace. Its prompt is visible in the
 process list. The wrapper hides the host home and `/run`, but agy signs in through a filtered
-`org.freedesktop.secrets` D-Bus proxy. The proxy permits only the read methods needed for login
-and item properties, including `GetSecret`; it does not permit item creation, deletion or writes.
+`org.freedesktop.secrets` D-Bus proxy. Through it a job can
+read any secret in the unlocked keyring, but cannot create, change or delete items.
 The proxy is required, and the wrapper refuses to run if it is unavailable.
 
 The wrapper binds only the login/config entries needed from `.gemini` into a private worker home,
