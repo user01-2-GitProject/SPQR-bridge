@@ -9,7 +9,7 @@ from spqr_bridge.config import load_config
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 
 
-@pytest.mark.parametrize("name", ["bridge.example.toml"])
+@pytest.mark.parametrize("name", ["bridge.example.toml", "bridge.local.toml"])
 def test_shipped_config_conservative(name):
     p = CONFIG_DIR / name
     if not p.exists():

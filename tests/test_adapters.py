@@ -1,16 +1,20 @@
 """Slice 2: native argv generation and backend output parsing (no processes)."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from spqr_bridge.adapters import ParseResult, build_invocation, parse_output
-from spqr_bridge.config import AgentConfig
+from spqr_bridge.adapters import HELP_ARGV, REQUIRED_FLAGS, ParseResult, build_invocation, parse_output
+from spqr_bridge.config import ADAPTERS, AgentConfig
 from spqr_bridge.envpolicy import scrub
 
 WS = Path("/w/s")
 INJECT = "--dangerously-skip-permissions @/etc/passwd $(rm -rf ~) ; echo pwned"
+FIXTURE = Path(__file__).parent / "fixtures" / "fake_agent.py"
+ALL = list(ADAPTERS)
 
 
 def agent(adapter, **kw):
@@ -110,6 +114,38 @@ def test_pi_argv_tool_allowlist_and_no_session():
 def test_write_rejected_without_enforced_file_restriction(adapter):
     with pytest.raises(ValueError):
         AgentConfig(adapter=adapter, binary=Path(f"/opt/{adapter}"), allow_write=True)
+
+
+def test_every_adapter_has_argv_help_and_list_agents_text():
+    from spqr_bridge.capabilities import CAPABILITIES, LIMITATIONS
+
+    assert set(ALL) == set(REQUIRED_FLAGS) - {"command"}
+    assert set(ALL) == set(HELP_ARGV) - {"command"}
+    assert set(ALL) == set(CAPABILITIES) - {"command"}
+    assert set(ALL) == set(LIMITATIONS) - {"command"}
+    for adapter in ALL:
+        assert HELP_ARGV[adapter] and REQUIRED_FLAGS[adapter]
+        build_invocation(agent(adapter), "x", None, WS, "read_only")
+
+
+def run_fixture(adapter, first_line="FAKE_MODE=echo"):
+    kw = {"profile": "worker"} if adapter == "hermes" else {}
+    inv = build_invocation(agent(adapter, **kw), first_line + " ", None, WS, "read_only")
+    process = subprocess.run([sys.executable, str(FIXTURE), *inv.argv[1:],], input=inv.stdin,
+                             capture_output=True, timeout=30, check=False)
+    return parse_output(adapter, process.stdout, process.returncode)
+
+
+@pytest.mark.parametrize("adapter", ["hermes", "gemini", "droid", "pi"])
+def test_fake_fixture_success_for_worker_adapter(adapter):
+    result = run_fixture(adapter)
+    assert result.ok and "fake_agent" in result.text and result.session_id == "fake-session"
+
+
+@pytest.mark.parametrize("adapter", ["hermes", "gemini", "droid", "pi"])
+def test_fake_fixture_failure_for_worker_adapter(adapter):
+    result = run_fixture(adapter, "FAKE_MODE=semantic")
+    assert not result.ok and (result.error or "").startswith("backend_error")
 
 
 # --- parsing ---------------------------------------------------------------
