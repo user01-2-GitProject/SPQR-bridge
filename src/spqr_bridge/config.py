@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import json
+import shutil
 import sys
 import sysconfig
 import tomllib
@@ -13,8 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError,
 
 from .paths import paths_overlap
 
-ADAPTERS = ("claude", "codex", "omp", "command")
+ADAPTERS = ("claude", "codex", "omp", "hermes", "gemini", "droid", "pi")
+NO_WRITE_ADAPTERS = frozenset({"hermes", "gemini", "droid", "pi"})
 MAX_DELEGATION_LEVEL = 3
+_MAX_CONFIG_BYTES = 1024 * 1024
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 _AGENT_ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
@@ -74,7 +78,7 @@ class ServerConfig(_Strict):
 
 
 class AgentConfig(_Strict):
-    adapter: Literal["claude", "codex", "omp", "command"]
+    adapter: Literal["claude", "codex", "omp", "command", "hermes", "gemini", "droid", "pi"]
     binary: Path
     argv: tuple[str, ...] = Field(default=(), max_length=64)
     enabled: bool = False
@@ -90,6 +94,7 @@ class AgentConfig(_Strict):
     model: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$")
     sandbox: Path | None = None
     sandbox_hide: list[Path] = Field(default_factory=list, max_length=32)
+    profile: str | None = Field(default=None, max_length=64)
 
     @field_validator("binary")
     @classmethod
@@ -102,7 +107,7 @@ class AgentConfig(_Strict):
     @classmethod
     def _env_names(cls, v: list[str]) -> list[str]:
         for name in v:
-            if not _ENV_NAME.match(name):
+            if not _ENV_NAME.fullmatch(name):
                 raise ValueError(f"env_passthrough entries must be variable NAMES only: {name[:16]!r}")
         return v
 
@@ -117,6 +122,8 @@ class AgentConfig(_Strict):
 
     @model_validator(mode="after")
     def _omp_no_write(self) -> "AgentConfig":
+        if self.adapter in NO_WRITE_ADAPTERS and self.allow_write:
+            raise ValueError(f"{self.adapter} has no enforced file restriction; allow_write is not supported")
         if self.adapter != "omp" and (self.model or self.sandbox or self.sandbox_hide):
             raise ValueError("model, sandbox and sandbox_hide are only supported for the omp adapter")
         if self.sandbox is not None and not self.sandbox.is_absolute():
@@ -182,7 +189,7 @@ class BridgeConfig(_Strict):
     @classmethod
     def _ids(cls, v: dict[str, AgentConfig]) -> dict[str, AgentConfig]:
         for k in v:
-            if not _AGENT_ID.match(k):
+            if not _AGENT_ID.fullmatch(k):
                 raise ValueError(f"invalid agent id {k!r}")
         return v
 
@@ -190,13 +197,83 @@ class BridgeConfig(_Strict):
 def load_config(path: str | Path) -> BridgeConfig:
     p = Path(path).absolute()
     try:
-        data = tomllib.loads(p.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as e:
-        raise ConfigError(f"cannot read config {p}: {e}") from None
+        with p.open("rb") as config_file:
+            raw = config_file.read(_MAX_CONFIG_BYTES + 1)
+    except OSError:
+        raise ConfigError(f"cannot read config {p}") from None
+    if len(raw) > _MAX_CONFIG_BYTES:
+        raise ConfigError("config exceeds 1 MiB")
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise ConfigError("config must be UTF-8") from None
+    except tomllib.TOMLDecodeError:
+        raise ConfigError("config is not valid TOML") from None
     try:
         cfg = BridgeConfig.model_validate(data)
     except ValidationError as e:
-        raise ConfigError(str(e)) from None
+        raise ConfigError(f"config failed validation ({e.error_count()} errors)") from None
     cfg._config_path = p
     cfg.check_runtime_roots()
+    return cfg
+
+
+def _default_config_data() -> dict:
+    home = Path.home()
+    agents = {}
+    for adapter in ADAPTERS:
+        found = shutil.which(adapter)
+        if found is None:
+            continue
+        entry = {
+            "adapter": adapter,
+            "binary": str(Path(found).resolve()),
+            "enabled": adapter not in {"omp", "hermes"},
+            "allow_write": False,
+        }
+        if adapter == "claude":
+            entry["max_budget_usd"] = 0.50
+        agents[adapter] = entry
+    return {
+        "server": {
+            "state_dir": str(home / ".local" / "state" / "spqr-bridge"),
+            "allowed_roots": [str(home / "spqr-workspaces")],
+        },
+        "agents": agents,
+    }
+
+
+def _render_toml(data: dict) -> str:
+    lines = [
+        "# Generated on first run. Edit freely; the bridge never overwrites this file.",
+        "# No secrets belong here: each agent CLI keeps its own sign-in.",
+        "",
+        "[server]",
+        f"state_dir = {json.dumps(data['server']['state_dir'])}",
+        f"allowed_roots = [{', '.join(json.dumps(r) for r in data['server']['allowed_roots'])}]",
+    ]
+    for agent_id, entry in data["agents"].items():
+        lines += ["", f"[agents.{agent_id}]"]
+        for key, value in entry.items():
+            rendered = json.dumps(value) if isinstance(value, str) else str(value).lower()
+            lines.append(f"{key} = {rendered}")
+    return "\n".join(lines) + "\n"
+
+
+def load_or_create_config(path: str | Path) -> BridgeConfig:
+    p = Path(path)
+    if p.exists():
+        return load_config(p)
+    data = _default_config_data()
+    try:
+        cfg = BridgeConfig.model_validate(data)
+        cfg.check_runtime_roots()
+    except ValidationError as e:
+        raise ConfigError(f"default config failed validation ({e.error_count()} errors)") from None
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(_render_toml(data), encoding="utf-8")
+    except OSError:
+        pass
+    cfg._config_path = p.absolute()
     return cfg

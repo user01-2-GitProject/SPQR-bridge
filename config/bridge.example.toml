@@ -35,3 +35,28 @@ allow_write = false             # write => --sandbox workspace-write (never dang
 adapter = "omp"
 binary = "/ABSOLUTE/PATH/TO/omp"
 enabled = false                 # no enforced file restriction; write is rejected by config validation
+
+[agents.hermes]
+adapter = "hermes"
+binary = "/ABSOLUTE/PATH/TO/hermes"
+enabled = false                 # Hermes has no enforced read-only lock
+allow_write = false
+# profile = "hermes-worker"
+
+[agents.gemini]
+adapter = "gemini"
+binary = "/ABSOLUTE/PATH/TO/gemini"
+enabled = false                 # plan mode is read-only; write is rejected by config validation
+allow_write = false
+
+[agents.droid]
+adapter = "droid"
+binary = "/ABSOLUTE/PATH/TO/droid"
+enabled = false                 # default autonomy level is read-only; write is rejected by config validation
+allow_write = false
+
+[agents.pi]
+adapter = "pi"
+binary = "/ABSOLUTE/PATH/TO/pi"
+enabled = false                 # only read/grep/find/ls tools are passed; write is rejected by config validation
+allow_write = false

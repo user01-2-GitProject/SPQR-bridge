@@ -1,0 +1,28 @@
+{
+  "name": "spqr-bridge",
+  "version": "0.1.0",
+  "description": "Local MCP bridge for delegating bounded tasks to installed agent CLIs",
+  "author": {
+    "name": "user01-2-GitProject"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/user01-2-gitproject/SPQR-bridge",
+  "homepage": "https://github.com/user01-2-gitproject/SPQR-bridge#readme",
+  "keywords": ["mcp", "bridge", "agents", "delegation", "cli"],
+  "mcpServers": {
+    "spqr-bridge": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--locked",
+        "--project",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "spqr-bridge",
+        "--config",
+        "${CLAUDE_PLUGIN_ROOT}/config/bridge.local.toml"
+      ]
+    }
+  },
+  "icon": "./icon.png"
+}
+

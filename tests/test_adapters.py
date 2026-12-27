@@ -62,7 +62,7 @@ def test_omp_argv_read_only_without_sandbox():
         build_invocation(agent("omp"), "x", None, WS, "write")
 
 
-@pytest.mark.parametrize("adapter", ["claude", "codex", "omp"])
+@pytest.mark.parametrize("adapter", ["claude", "codex", "omp", "hermes", "gemini", "droid", "pi"])
 def test_prompt_injection_stays_in_stdin(adapter):
     inv = build_invocation(agent(adapter), INJECT, "ctx --flag", WS, "read_only")
     assert all(INJECT not in x and "pwned" not in x for x in inv.argv)
@@ -73,6 +73,43 @@ def test_prompt_injection_stays_in_stdin(adapter):
 def test_write_refused_when_policy_disallows():
     with pytest.raises(ValueError):
         build_invocation(agent("claude"), "x", None, WS, "write")
+
+
+def test_hermes_argv_prompt_on_stdin_with_profile():
+    a = build_invocation(agent("hermes", profile="worker"), "x", None, WS, "read_only").argv
+    assert a[:3] == ["/opt/hermes", "--profile", "worker"]
+    assert a[3] == "chat"
+    assert a[a.index("--query-file") + 1] == "-"
+    assert a[a.index("--format") + 1] == "stream-json"
+    assert "--oneshot" in a
+
+
+def test_gemini_argv_plan_mode_read_only():
+    a = build_invocation(agent("gemini"), "x", None, WS, "read_only").argv
+    assert a[a.index("--approval-mode") + 1] == "plan"
+    assert a[a.index("--output-format") + 1] == "json"
+    assert "--skip-trust" in a
+    assert a[a.index("-p") + 1] == ""
+
+
+def test_droid_argv_default_read_only():
+    a = build_invocation(agent("droid"), "x", None, WS, "read_only").argv
+    assert a[:2] == ["/opt/droid", "exec"]
+    assert a[a.index("-o") + 1] == "json"
+    assert not any(f in a for f in ("--auto", "--skip-permissions-unsafe"))
+
+
+def test_pi_argv_tool_allowlist_and_no_session():
+    a = build_invocation(agent("pi"), "x", None, WS, "read_only").argv
+    assert a[a.index("--tools") + 1] == "read,grep,find,ls"
+    assert "--print" in a and "--no-session" in a
+    assert a[a.index("--mode") + 1] == "json"
+
+
+@pytest.mark.parametrize("adapter", ["omp", "hermes", "gemini", "droid", "pi"])
+def test_write_rejected_without_enforced_file_restriction(adapter):
+    with pytest.raises(ValueError):
+        AgentConfig(adapter=adapter, binary=Path(f"/opt/{adapter}"), allow_write=True)
 
 
 # --- parsing ---------------------------------------------------------------

@@ -1,29 +1,38 @@
-# SPQR Agent Bridge
+# SPQR Bridge
 
-> *Caesar over the Rhine in ten days, with timber and nerve. This bridge went up in one night.*
+A local stdio MCP server that delegates bounded tasks to installed agent CLIs. Jobs have an allowed
+workspace, an access mode, a timeout, and process-group cleanup. The bridge stores no provider secrets.
 
-**The receipts:** `caesarRUBICON.json` is the complete session export of the night this bridge was built — the research, the build, the failed review, the repair, the re-review, and one agent's spiral — token-shaped strings and personal identifiers redacted, everything else unedited.
+## Install
 
-A local **stdio MCP server** that lets Caesar (Hermes profile `caesar`) delegate bounded tasks to
-independently installed agent CLIs: Claude Code, Codex and OMP. Each one runs its own agent loop.
-It has five tools: `list_agents`, `start_task`, `get_task`, `cancel_task` and `doctor`.
+Create a local checkout from your repository source, then run the bridge from that checkout:
 
-For Hermes-to-Hermes collaboration, keep using native `delegate_task` / `message_agent` / Kanban.
-
-## Quickstart
 ```sh
-cd "/home/jimmy/Projects/SPQR/bridge"
-uv sync                                    # project-local .venv from uv.lock (mcp==2.3.0)
-uv run pytest                              # deterministic tests with FAKE agent fixtures; no model calls
-cp config/bridge.example.toml config/bridge.local.toml   # then edit the absolute paths
-.venv/bin/spqr-bridge --config config/bridge.local.toml # speaks MCP on stdin/stdout
+git clone <repository-url> /absolute/path/to/SPQR-bridge
+cd /absolute/path/to/SPQR-bridge
+uv sync --frozen
+cp config/bridge.example.toml config/bridge.local.toml
 ```
-Live smoke (real Claude call, costs money, budget capped at $0.20 in the local config):
+
+Edit the absolute binary paths and worker roots in `config/bridge.local.toml`, then start the stdio
+server with:
+
 ```sh
-sh scripts/live_smoke.sh
+uv run --locked spqr-bridge --config /absolute/path/to/SPQR-bridge/config/bridge.local.toml
 ```
-After it passes, set `live_verified = true` for `claude` in `config/bridge.local.toml`. That flag
-is only informational and is reported by `list_agents`/`doctor`.
+
+The repository also contains Claude Code, Codex, Gemini CLI, and generic MCP manifest forms. The
+plugin manifests start the same local server and bundle the delegation skill.
+
+## First run and configuration
+
+If the selected config file does not exist, the bridge creates it with detected CLIs, writes disabled,
+OMP and Hermes disabled, a Claude budget cap, and an isolated default worker root. The bridge never
+overwrites an existing config. Set `allowed_roots` to the project directories you actually delegate,
+enable only the agents you use, and treat `env_passthrough` as names only.
+
+Config loading is bounded and strict: unknown keys, malformed TOML, non-UTF-8 input, relative paths,
+and roots overlapping the bridge runtime are rejected without echoing config contents.
 
 ## Tool contract
 | Tool | Input | Notes |
@@ -39,75 +48,25 @@ Task states are `queued`, `running`, `succeeded`, `failed`, `cancelled`, `timed_
 `binary_missing:`, `access_denied:`, `workspace_denied:`, `invalid_timeout:`, `queue_full:`,
 `idempotency_conflict:` and `recursion_denied:`.
 
-## HTTP door (Tailscale ingress)
-The bridge can also listen on HTTP for a remote owner over the tailnet, instead
-of only speaking MCP on stdin/stdout. The door is **off by default**.
+## Optional authenticated daemon
 
-**Bind policy (fails closed).** `--http-bind` must be an address in the Tailscale
-range (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`) **and** assigned to this host —
-probed from the live interfaces at startup, never assumed. `0.0.0.0`, `::`,
-loopback, LAN and public addresses are all refused.
-
-**Start the owner with the door:**
-```sh
-.venv/bin/python -m spqr_bridge.daemon --config config/bridge.local.toml \
-  --registry ~/.config/spqr/registry.toml --socket ~/.config/spqr/bridge.sock \
-  --service-unit spqr-bridge.service \
-  --http-bind 100.x.y.z --http-port 8765
-```
-`--http-bind` and `--http-port` must be given together. Optional repeatable
-`--http-name` adds allowed `Host` aliases.
-
-**Authentication.** Every request is authenticated *before* routing. The credential
-is a bearer token sent only in the `Authorization` header
-(`Authorization: Bearer <token>`), and the registry must scope that principal to
-the `http` transport (`transports = ["stdio", "http"]` in `registry.toml`).
-Tokens in the request body, duplicate `Authorization` headers, query strings and
-unexpected `Host` values are all refused. Credentials are per-principal and
-transport-scoped — iggy's credential stays stdio-only and is rejected at the
-door. Keep token files mode `0600`; tokens are never logged.
-
-**Remote forwarder.** On the far end, `httpforward.py` connects over the tailnet
-and re-serves the bridge as a local stdio MCP server:
-```sh
-.venv/bin/python -m spqr_bridge.httpforward \
-  --url http://100.x.y.z:8765 --token-file ~/.config/spqr/caesar-http.token
-```
-It authenticates first — no discovery happens until the door accepts the
-credential.
+The v2 daemon and authenticated transports remain available for deployments that need a shared owner.
+Keep the registry, socket directory, state directory, and worker roots separate, and use the daemon's
+documented launch wrapper rather than starting a second owner for the same state directory.
 
 Threat model and hardening details: `docs/SECURITY.md`.
 
-The authenticated v2 bridge also supports [the Dispatch Ledger, queue reasons, and OUTBOX seals](docs/CLIENTS.md#dispatch-ledger-queue-reasons-and-outbox-seals).
+The authenticated v2 bridge also supports the Dispatch Ledger, queue reasons, and OUTBOX seals.
 
-## Agent status on this machine
-| Agent | Registry default | Status |
-|---|---|---|
-| claude | enabled, read_only | Caesar's earlier live print-mode smoke passed; bridge live smoke **not yet run** |
-| codex | disabled | logged in, but bounded live calls never completed; enable after a successful smoke |
-| omp | disabled | live calls timed out; write requires a configured sandbox |
-| opencode | not included | mise shim is missing its node runtime; deferred |
+## Client setup
 
-## Installing into Hermes (operator action; not performed by the implementer)
-Use the Hermes native custom-server CLI for the `caesar` profile (not the catalog manager), with
-absolute paths:
-```sh
-hermes --profile caesar mcp add spqr-bridge \
-  --command "/home/jimmy/Projects/SPQR/bridge/.venv/bin/spqr-bridge" \
-  --args --config "/home/jimmy/Projects/SPQR/bridge/config/bridge.local.toml"
-hermes --profile caesar mcp test spqr-bridge
-```
-Then start a fresh Hermes session and run `/reload-mcp`. No env is needed beyond the defaults.
-`HOME` and `PATH` must reach the bridge so the CLIs can find their own auth.
-
-**Removal:** `hermes --profile caesar mcp remove spqr-bridge`. Job history in `.state/` is kept.
-Deleting it is a separate, destructive decision for the operator: stop the server first and review
-what you are removing. Nothing in this repo deletes it for you.
+Use the client-specific MCP registration command with the absolute path to this checkout and its
+config file. Hermes-to-Hermes collaboration can continue through Hermes-native delegation tools.
 
 Run **one server per state_dir**. A second process on the same state dir fails with a lock error.
 For multiple instances, give each its own config with a distinct `state_dir`.
 
-The portable Caesar workflow is in `skills/spqr-agent-delegation/SKILL.md` (copy it manually if wanted).
+The portable delegation workflow is in `skills/spqr-agent-delegation/SKILL.md`.
 
 ## Limitations
 - **Linux only.** Workspace pinning uses `/proc/self/fd`, and process control uses POSIX sessions

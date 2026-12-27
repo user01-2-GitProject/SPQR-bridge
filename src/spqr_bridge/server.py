@@ -16,7 +16,7 @@ from pydantic import Field
 
 from . import __version__
 from .adapters import HELP_ARGV, expected_flags
-from .config import BridgeConfig, load_config
+from .config import BridgeConfig, load_or_create_config
 from .envpolicy import build_env, current_depth, scrub
 from .store import Store
 from .procs import ProcSpec, run_group
@@ -153,7 +153,7 @@ def main(argv: list[str] | None = None) -> None:
     if not args.config:
         ap.error("--config is required")
     try:
-        cfg = load_config(args.config)
+        cfg = load_or_create_config(args.config)
         if cfg.server.delegation:
             raise ValueError("delegation requires the shared bridge daemon")
     except ValueError as e:

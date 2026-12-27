@@ -7,6 +7,10 @@ CAPABILITIES = {
              "--ephemeral, --ignore-user-config.",
     "omp": "Oh-My-Pi agent loop via `omp -p --mode text`.",
     "command": "Operator-configured executable and fixed argv, task on stdin, plain-text stdout.",
+    "hermes": "Hermes profile worker via `hermes chat --oneshot --query-file - --format stream-json`.",
+    "gemini": "Gemini CLI via plan mode and JSON output.",
+    "droid": "Factory Droid via `droid exec -o json` at its default autonomy level.",
+    "pi": "pi coding agent via JSON output with read, grep, find and ls tools.",
 }
 LIMITATIONS = {
     "claude": ["Enforcement is Claude Code's own permission/tool system; the workspace allowlist only sets cwd "
@@ -19,4 +23,11 @@ LIMITATIONS = {
     "command": ["No bridge-enforced filesystem confinement; read_only is policy, not an OS sandbox.",
                 "Operator must configure native restrictions; write grants are unsupported.",
                 "Exit zero and nonempty stdout do not independently prove task completion; no structured usage metrics."],
+    "hermes": ["No enforced read-only mode; write is unsupported and Hermes is disabled by default."],
+    "gemini": ["Plan mode is the CLI's read-only mode; write is unsupported.",
+               "No ephemeral flag; runs may be recorded in local Gemini session history."],
+    "droid": ["The CLI default autonomy level is the only restriction passed; write is unsupported.",
+              "No per-tool allowlist or ephemeral flag is enforced by the bridge."],
+    "pi": ["The bridge passes only read, grep, find and ls tools; write is unsupported.",
+           "pi has no bridge-enforced OS sandbox or approval system."],
 }

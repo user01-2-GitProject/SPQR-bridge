@@ -20,6 +20,7 @@ CLAUDE_READ_TOOLS = "Read,Grep,Glob"
 CLAUDE_WRITE_TOOLS = "Read,Grep,Glob,Edit,Write"
 OMP_READ_TOOLS = "read,bash,grep,glob,todo"
 OMP_WRITE_TOOLS = OMP_READ_TOOLS + ",edit,write,ast_edit"
+PI_READ_TOOLS = "read,grep,find,ls"
 EMPTY_MCP = '{"mcpServers":{}}'
 
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
@@ -38,6 +39,10 @@ REQUIRED_FLAGS = {
     "codex": ["--json", "--ephemeral", "--ignore-user-config", "--sandbox", "--skip-git-repo-check"],
     "omp": ["--mode"],
     "command": [],
+    "hermes": ["--query-file", "--oneshot", "--format"],
+    "gemini": ["--prompt", "--approval-mode", "--output-format", "--skip-trust"],
+    "droid": ["--output-format"],
+    "pi": ["--print", "--mode", "--no-session", "--tools"],
 }
 def expected_flags(agent: AgentConfig) -> list[str]:
     flags = list(REQUIRED_FLAGS[agent.adapter])
@@ -46,7 +51,9 @@ def expected_flags(agent: AgentConfig) -> list[str]:
     return flags
 
 
-HELP_ARGV = {"claude": ["--help"], "codex": ["exec", "--help"], "omp": ["--help"]}
+HELP_ARGV = {"claude": ["--help"], "codex": ["exec", "--help"], "omp": ["--help"],
+             "command": ["--help"], "hermes": ["chat", "--help"], "gemini": ["--help"],
+             "droid": ["exec", "--help"], "pi": ["--help"]}
 
 
 @dataclass(frozen=True)
@@ -160,6 +167,15 @@ def build_invocation(agent: AgentConfig, task: str, context: str | None, workspa
         if access == "write":
             raise ValueError("command write access is unsupported")
         argv = [b, *agent.argv]
+    elif agent.adapter == "hermes":
+        argv = [b, *( ["--profile", agent.profile] if agent.profile else []),
+                "chat", "--oneshot", "--query-file", "-", "--format", "stream-json", "--source", "tool"]
+    elif agent.adapter == "gemini":
+        argv = [b, "-p", "", "--approval-mode", "plan", "--output-format", "json", "--skip-trust"]
+    elif agent.adapter == "droid":
+        argv = [b, "exec", "-o", "json"]
+    elif agent.adapter == "pi":
+        argv = [b, "--print", "--mode", "json", "--no-session", "--tools", PI_READ_TOOLS]
     else:  # pragma: no cover - config validation prevents this
         raise ValueError("unknown adapter")
     if delegation and agent.adapter != "command":
@@ -270,6 +286,89 @@ def _parse_codex(out: bytes) -> ParseResult:
     return ParseResult(True, text, None, sid, usage)
 
 
+def _parse_hermes(out: bytes) -> ParseResult:
+    objs = _json_lines(out)
+    if not objs:
+        return ParseResult(False, "", "malformed_output: no JSON events")
+    sid, text, result, sid_ok = None, "", None, True
+    for o in objs:
+        t = o.get("type")
+        if t == "system" and o.get("subtype") == "init":
+            sid, sid_ok = _sid(o.get("session_id"))
+        elif t == "text" and isinstance(o.get("text"), str):
+            text += o["text"]
+        elif t == "result":
+            result = o
+            if sid is None:
+                sid, sid_ok = _sid(o.get("session_id"))
+    usage = normalize_usage((result or {}).get("tokens"))
+    if not sid_ok:
+        return ParseResult(False, "", "malformed_output: session_id is not a string", None, usage)
+    if result is None:
+        return ParseResult(False, text, "malformed_output: no result event", sid, usage)
+    if result.get("error"):
+        return ParseResult(False, text, f"backend_error: {str(result['error'])[:500]}", sid, usage)
+    if result.get("exit_code") != 0:
+        return ParseResult(False, text, f"backend_error: result exit_code {result.get('exit_code')}", sid, usage)
+    if not text.strip():
+        return ParseResult(False, "", "malformed_output: empty or missing result text", sid, usage)
+    return ParseResult(True, text, None, sid, usage)
+
+
+def _parse_gemini(out: bytes) -> ParseResult:
+    try:
+        result = json.loads(out.decode("utf-8", "replace"))
+    except ValueError:
+        return ParseResult(False, "", "malformed_output: output is not one JSON document")
+    if not isinstance(result, dict):
+        return ParseResult(False, "", "malformed_output: no result object")
+    sid, sid_ok = _sid(result.get("session_id"))
+    usage = normalize_usage(result.get("stats"))
+    if not sid_ok:
+        return ParseResult(False, "", "malformed_output: session_id is not a string", None, usage)
+    if result.get("error"):
+        error = result["error"]
+        message = error.get("message") if isinstance(error, dict) else error
+        return ParseResult(False, "", f"backend_error: {str(message)[:500]}", sid, usage)
+    text = result.get("response")
+    if not isinstance(text, str) or not text.strip():
+        return ParseResult(False, "", "malformed_output: empty or missing response", sid, usage)
+    return ParseResult(True, text, None, sid, usage)
+
+
+def _parse_pi(out: bytes) -> ParseResult:
+    objs = _json_lines(out)
+    if not objs:
+        return ParseResult(False, "", "malformed_output: no JSON events")
+    sid, text, settled, error, sid_ok = None, "", False, None, True
+    for o in objs:
+        t = o.get("type")
+        if t == "session":
+            sid, sid_ok = _sid(o.get("id"))
+        elif t == "message_end" and isinstance(o.get("message"), dict):
+            message = o["message"]
+            if message.get("role") == "assistant":
+                content = message.get("content")
+                if isinstance(content, str):
+                    text = content
+                elif isinstance(content, list):
+                    text = "".join(p.get("text", "") for p in content
+                                   if isinstance(p, dict) and p.get("type") == "text")
+        elif t in ("agent_end", "agent_settled"):
+            settled = True
+        elif t == "auto_retry_end" and o.get("finalError"):
+            error = o["finalError"]
+    if error:
+        return ParseResult(False, text, f"backend_error: {str(error)[:500]}", sid)
+    if not sid_ok:
+        return ParseResult(False, "", "malformed_output: session id is not a string")
+    if not settled:
+        return ParseResult(False, text, "malformed_output: no agent_end event", sid)
+    if not text.strip():
+        return ParseResult(False, "", "malformed_output: no assistant message", sid)
+    return ParseResult(True, text, None, sid)
+
+
 def _omp_text(message: object) -> str:
     if not isinstance(message, dict) or message.get("role") != "assistant":
         return ""
@@ -336,7 +435,8 @@ def _parse_text(out: bytes) -> ParseResult:
 
 def parse_output(adapter: str, out: bytes, returncode: int) -> ParseResult:
     r = {"claude": _parse_claude, "codex": _parse_codex, "omp": _parse_omp_any,
-         "command": _parse_text}[adapter](out)
+         "command": _parse_text, "hermes": _parse_hermes, "gemini": _parse_gemini,
+         "droid": _parse_claude, "pi": _parse_pi}[adapter](out)
     if returncode != 0:
         detail = r.error or "backend reported no error detail"
         return ParseResult(False, r.text, f"exit {returncode}: {detail}", r.session_id, r.usage, r.denials)
