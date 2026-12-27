@@ -59,6 +59,8 @@ claimed for macOS or Windows.
   rejects `keyctl`, `add_key` and `request_key` with `EPERM`. The worker cannot read, modify or
   join keyrings through those syscalls. The launch fails closed if the required bubblewrap
   namespaces, Landlock ABI 9, system Python bootstrap or libseccomp filter are unavailable.
+  Workers share the machine's loopback network and can reach local services; filesystem
+  confinement does not provide a network boundary.
 - **Tree termination.** The daemon revalidates the slot and grant on job requests and polls
   active delegation jobs every 0.5 seconds. Revocation stops the affected tree. Parent exit,
   timeout or cancellation stops descendants, and usage exhaustion stops the tree. Cleanup
