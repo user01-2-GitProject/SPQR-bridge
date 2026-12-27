@@ -12,6 +12,8 @@ import sqlite3
 import time
 from pathlib import Path
 
+from .registry import MAX_GRANT_LIFETIME
+
 TERMINAL = ("succeeded", "failed", "cancelled", "timed_out", "interrupted", "usage_exhausted")
 ACTIVE = ("queued", "running")
 
@@ -45,7 +47,10 @@ _MIGRATIONS = {"permission_denials_json": "ALTER TABLE jobs ADD COLUMN permissio
                # v2 ownership (NULL = legacy v1 row, invisible to every principal)
                "principal_id": "ALTER TABLE jobs ADD COLUMN principal_id TEXT",
                "grant_id": "ALTER TABLE jobs ADD COLUMN grant_id TEXT",
-               "scope_json": "ALTER TABLE jobs ADD COLUMN scope_json TEXT"}
+               "scope_json": "ALTER TABLE jobs ADD COLUMN scope_json TEXT",
+               "parent_task_id": "ALTER TABLE jobs ADD COLUMN parent_task_id TEXT",
+               "root_task_id": "ALTER TABLE jobs ADD COLUMN root_task_id TEXT",
+               "level": "ALTER TABLE jobs ADD COLUMN level INTEGER"}
 _V2_SCHEMA = (
     # durable tombstones: survive job pruning, so a key is never reused
     """CREATE TABLE IF NOT EXISTS idempotency_receipts (
@@ -59,8 +64,9 @@ _V2_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS usage_stops (agent_id TEXT NOT NULL, at REAL NOT NULL, task_id TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS jobs_lineage ON jobs (principal_id, grant_id, agent_id, created_at)",
     "CREATE INDEX IF NOT EXISTS jobs_recent ON jobs (principal_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS jobs_tree ON jobs (root_task_id)",
 )
-_V2_COLUMNS = ("principal_id", "grant_id", "scope_json")
+_V2_COLUMNS = ("principal_id", "grant_id", "scope_json", "parent_task_id", "root_task_id", "level")
 
 
 class StateLockError(RuntimeError):
@@ -126,7 +132,8 @@ class Store:
                 self.db.execute(
                     "INSERT INTO idempotency_receipts (principal_id, idem_key, request_hash, task_id, created_at) "
                     "VALUES (?,?,?,?,?)",
-                    (job["principal_id"], job["receipt_key"], job["request_hash"], job["task_id"], now))
+                    (job.get("receipt_owner", job["principal_id"]), job["receipt_key"],
+                     job["request_hash"], job["task_id"], now))
         except BaseException:
             self.db.execute("ROLLBACK")
             raise
@@ -152,14 +159,27 @@ class Store:
         if grant_id is not None:
             q, a = "principal_id=? AND grant_id=?", (principal_id, grant_id)
         else:
-            q, a = ("principal_id=? AND grant_id IS NULL AND agent_id=? AND workspace=? AND created_at>?",
-                    (principal_id, agent_id, workspace, since))
+            q, a = ("""principal_id=? AND grant_id IS NULL AND created_at>? AND (
+                (parent_task_id IS NULL AND agent_id=? AND workspace=?)
+                OR root_task_id IN (
+                    SELECT task_id FROM jobs WHERE principal_id=? AND grant_id IS NULL
+                    AND parent_task_id IS NULL AND agent_id=? AND workspace=?
+                ))""", (principal_id, since, agent_id, workspace, principal_id, agent_id, workspace))
         return [dict(r) for r in self.db.execute(
-            f"SELECT state, result_text, error FROM jobs WHERE {q} ORDER BY created_at DESC, rowid DESC", a)]
+            f"SELECT state, result_text, error, finished_at FROM jobs WHERE {q} "
+            "ORDER BY created_at DESC, rowid DESC", a)]
 
     def usage_stopped(self, agent_id: str, cleared_at: float) -> bool:
         return self.db.execute("SELECT 1 FROM usage_stops WHERE agent_id=? AND at>? LIMIT 1",
                                (agent_id, cleared_at)).fetchone() is not None
+
+    def tree_usage_exhausted(self, root: str) -> bool:
+        return self.db.execute(
+            "SELECT 1 FROM jobs WHERE root_task_id=? AND state='usage_exhausted' LIMIT 1", (root,)
+        ).fetchone() is not None
+
+    def tree_size(self, root: str) -> int:
+        return self.db.execute("SELECT count(*) FROM jobs WHERE root_task_id=?", (root,)).fetchone()[0]
 
     def audit(self, principal_id: str, tool: str, outcome: str, task_id: str | None = None,
               agent_id: str | None = None, grant_id: str | None = None) -> None:
@@ -203,10 +223,11 @@ class Store:
         return cur.rowcount == 1
 
     def prune(self, retain: int) -> int:
-        """v2 rows younger than a day (the longest grant) are kept: loop caps read them."""
+        """Keep recent v2 rows and grant rows used by the loop caps."""
+        now = time.time()
         cur = self.db.execute(
             "DELETE FROM jobs WHERE state IN ('succeeded','failed','cancelled','timed_out','interrupted','usage_exhausted') "
-            "AND NOT (principal_id IS NOT NULL AND created_at > ?) "
+            "AND NOT (principal_id IS NOT NULL AND (created_at > ? OR (grant_id IS NOT NULL AND created_at > ?))) "
             "AND task_id NOT IN (SELECT task_id FROM jobs ORDER BY created_at DESC LIMIT ?)",
-            (time.time() - 86400, retain))
+            (now - 86400, now - MAX_GRANT_LIFETIME.total_seconds(), retain))
         return cur.rowcount

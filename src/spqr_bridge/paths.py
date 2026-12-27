@@ -19,6 +19,15 @@ class PathPolicyError(ValueError):
     pass
 
 
+def paths_overlap(left: Path, right: Path) -> bool:
+    return left.is_relative_to(right) or right.is_relative_to(left)
+
+
+def check_runtime_workspace(workspace: Path, runtime_paths: tuple[Path, ...]) -> None:
+    if any(paths_overlap(workspace, path) for path in runtime_paths):
+        raise PathPolicyError("workspace overlaps a protected bridge runtime path")
+
+
 def _check_policy(real: Path, allowed_roots: list[Path], exclude: list[Path]) -> Path:
     for ex in exclude:  # e.g. the bridge state dir
         e = Path(ex).resolve()

@@ -15,7 +15,7 @@ For Hermes-to-Hermes collaboration, keep using native `delegate_task` / `message
 cd "/home/jimmy/Projects/SPQR/bridge"
 uv sync                                    # project-local .venv from uv.lock (mcp==2.3.0)
 uv run pytest                              # deterministic tests with FAKE agent fixtures; no model calls
-cp config/bridge.example.toml config/bridge.local.toml   # already present on this machine
+cp config/bridge.example.toml config/bridge.local.toml   # then edit the absolute paths
 .venv/bin/spqr-bridge --config config/bridge.local.toml # speaks MCP on stdin/stdout
 ```
 Live smoke (real Claude call, costs money, budget capped at $0.20 in the local config):
@@ -85,7 +85,7 @@ The authenticated v2 bridge also supports [the Dispatch Ledger, queue reasons, a
 |---|---|---|
 | claude | enabled, read_only | Caesar's earlier live print-mode smoke passed; bridge live smoke **not yet run** |
 | codex | disabled | logged in, but bounded live calls never completed; enable after a successful smoke |
-| omp | disabled | live calls timed out; no enforced file restriction, so write is rejected |
+| omp | disabled | live calls timed out; write requires a configured sandbox |
 | opencode | not included | mise shim is missing its node runtime; deferred |
 
 ## Installing into Hermes (operator action; not performed by the implementer)
@@ -112,11 +112,13 @@ The portable Caesar workflow is in `skills/spqr-agent-delegation/SKILL.md` (copy
 ## Limitations
 - **Linux only.** Workspace pinning uses `/proc/self/fd`, and process control uses POSIX sessions
   and process groups plus `fcntl`. Nothing was tested on macOS or Windows.
-- This is not an OS sandbox. The workspace allowlist only sets the launch cwd. Enforcement comes
-  from each CLI's own permissions/sandbox. See `docs/SECURITY.md`.
-- The configured allowed root contains this project's source, config and `.state/`. Excluding the
-  state dir as a cwd is **not** filesystem protection. Writes stay disabled; enabling editing first
-  needs a separate worker area outside the control plane.
+- Keep allowed roots separate from the running bridge source, its `--config` file, its Python
+  environment and enabled agent binaries. Startup rejects overlap in either direction, including
+  symlink targets, and job admission and launch recheck the workspace. The shared daemon also
+  requires the registry, socket directory and state directory outside all allowed roots.
+- The allowlist sets the launch cwd. With delegation off, each CLI supplies its own restrictions.
+  With delegation on, tool-capable workers use bubblewrap, Landlock ABI 9 and a seccomp keyring
+  filter via `libseccomp.so.2`. See `docs/SECURITY.md` for runtime requirements.
 - Writes (if ever enabled) are serialised **globally**: one writer excludes every other task.
 - Jobs are server-local asyncio tasks. They are **not durable**. A graceful shutdown stops and
   reaps every job's process group. An abrupt SIGKILL or crash of the bridge skips that cleanup, and

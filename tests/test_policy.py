@@ -77,10 +77,11 @@ def test_config_rejects_root_inside_or_equal_state_dir(tmp_path):
 
 def test_workspace_inside_state_dir_rejected(tmp_path):
     # state may live inside a root (project-local .state), but is never a launch cwd
-    state = tmp_path / ".state"
+    root = tmp_path / "workspace"
+    state = root / ".state"
     (state / "tmp").mkdir(parents=True)
-    cfg = load_config(write_cfg(tmp_path, BASE.format(state=state, root=tmp_path)))
-    assert resolve_workspace(str(tmp_path), cfg.server.allowed_roots, exclude=[state]) == tmp_path.resolve()
+    cfg = load_config(write_cfg(tmp_path, BASE.format(state=state, root=root)))
+    assert resolve_workspace(str(root), cfg.server.allowed_roots, exclude=[state]) == root.resolve()
     with pytest.raises(PathPolicyError):
         resolve_workspace(str(state / "tmp"), cfg.server.allowed_roots, exclude=[state])
 

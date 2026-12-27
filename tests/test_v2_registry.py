@@ -75,7 +75,7 @@ def test_rotation_allows_overlapping_credentials(reg):
     {"grants": {"g1": {"principal": "caesar", "access": "read_only", "max_rounds": 4}}},
     {"grants": {"g1": {"principal": "caesar", "access": "admin"}}},
     {"grants": {"g1": {"principal": "caesar", "access": "read_only", "expires_at": "2027-01-01T00:00:00"}}},
-    {"grants": {"g1": {"principal": "caesar", "access": "read_only", "expires_at": soon(25)}}},
+    {"grants": {"g1": {"principal": "caesar", "access": "read_only", "expires_at": soon(3651 * 24)}}},
     {"grants": {"g1": {"principal": "caesar", "access": "read_only", "issued_at": soon(1), "expires_at": soon(2)}}},
     {"cleared": {"claude": soon(1)}},
     {"cleared": {"claude": soon(10 / 60)}},

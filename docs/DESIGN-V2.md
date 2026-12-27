@@ -1,8 +1,9 @@
 # SPQR v2 — principal-based bridge design
 
-Status: Phase 0 proposal, revision 2, 2026-10-20; Amendment A (Decisions 4–6) 2026-10-21. Jimmy appointed Codex and subagents
-with differing perspectives for this review round. Jimmy approves the design
-before implementation. Round 4 independent design/baseline reviews pass; no implementation gate has passed. No production cutover is authorized.
+Status: Phase 0 proposal, revision 2, 2026-10-20, with Amendment A (Decisions 4–6)
+from October 21 and the write-grant and delegation changes (Decisions 7–8) from December 4.
+Round 4 independent design and baseline reviews passed for Phase 0. Production cutover
+requires Jimmy's authorization.
 
 ## Commission and boundaries
 
@@ -10,7 +11,8 @@ Implement R1–R5 from Jimmy's commission: authenticated named principals, an op
 revocable registry, one job-owning daemon, tailnet-only MCP access, and principal-scoped
 ownership, policy and audit. Names such as caesar and iggy are examples, not role
 checks or grants. Jimmy alone chooses principals, permissions, caps, enabled agents and cutover.
-Codex and OMP remain disabled. Existing source/tests and the live gateway stay intact.
+~~Codex and OMP remain disabled.~~ [Phase 0 configuration assumption. Adapter activation
+is an operator registry and configuration decision.] Existing source/tests and the live gateway stay intact.
 
 ## Amendment A — Jimmy's Decisions 4–6 (2026-10-21, revision 2 after independent review)
 
@@ -24,11 +26,13 @@ A1. Scope is per job, set by Jimmy when he gives the task (Decision 4).
 - Jimmy issues scope as a **grant**: an entry in the operator registry (`[grants.<id>]`)
   for exactly one principal, with access (read_only or write), agents, workspace roots,
   max_rounds (default 5) and mandatory issued_at and expires_at. The whole registry fails
-  closed if either time is missing, issued_at is in the future, or expires_at - issued_at
-  is over 24 hours. No MCP tool can
+  closed if either time is missing, `issued_at` is in the future, or `expires_at` fails to
+  fall after issuance and within **3650 days** of it. ~~The maximum lifetime is 24 hours.~~
+  [Superseded by Jimmy's December 4 write-grant ruling.] All seven slots may hold write
+  grants when their operator-set ceilings permit write. No MCP tool can
   create, widen or list grants. Jimmy tells the agent "use grant <id>"; the agent passes
-  `grant_id` to start_task. Accepted reading: one grant covers one piece of work, which
-  may take several rounds (A3), so it is short-lived and bounded rather than standing.
+  `grant_id` to `start_task`. Each use remains subject to the grant's scope, expiration
+  and loop caps (A3).
 - Effective scope = grant ∩ principal ceiling ∩ global agent policy. A grant can never
   enable a disabled agent, add a root outside allowed_roots, or allow write where the
   agent or principal ceiling forbids it. A grant issued to A is refused for B with the
@@ -38,9 +42,9 @@ A1. Scope is per job, set by Jimmy when he gives the task (Decision 4).
   job row records grant_id and the resolved scope, so later registry edits cannot widen it.
 - No grant_id means minimum scope: read_only, the principal's ceiling agents and roots,
   the default timeout. Silence is never a broad grant.
-- Sub-delegation "no broader than its parent" has no mechanism yet and is vacuous in
-  Phase 1, because depth stays 1 (bridge-launched agents cannot start bridge tasks).
-  Any depth above 1 waits for the recursion gate and then becomes a grant field.
+- ~~Bridge-launched agents cannot start bridge tasks. Any depth above 1 waits for
+  the recursion gate and becomes a grant field.~~ [Superseded by Jimmy's December 4
+  delegation ruling. See Recursion and worker trust boundary.]
 
 A2. The limit is usage; no money layer (Decision 5).
 - No budget accounts, ledgers, reservations, settlement, currency or periods, and no
@@ -74,9 +78,10 @@ or without a grant, the same principal + agent + workspace within a rolling 60 m
 - Plainly: without a grant the bound is 3 failures and 5 rounds per principal, agent and
   workspace per hour; a principal with many ceiling roots multiplies it. A per-principal
   hourly ceiling can be added later if that matters.
-- Admission is synchronous inside the single event loop (no await between the checks and
-  the job insert), so concurrent starts cannot overrun a cap (tested with simultaneous
-  starts). The failure cap and the tripwire share one lineage query.
+- The gate awaits `Supervisor.start()`. That coroutine does its admission work without
+  suspending, calling the gate's synchronous cap checks before inserting the job. Concurrent
+  starts therefore cannot overrun a cap (tested with simultaneous starts). The failure cap
+  and the tripwire share one lineage query.
 - Agent-internal turn limits (e.g. Claude --max-turns) are unchanged and separate.
 
 A4. Phase 1 simplifications chosen by the builder (keep it uncomplicated).
@@ -100,16 +105,19 @@ A4. Phase 1 simplifications chosen by the builder (keep it uncomplicated).
   and reason code and stops growing at 1 MB.
 - Registry placement: the registry must live outside every allowed root (v2 refuses to
   start otherwise) and no workspace may contain it, so a write job cannot rewrite its own
-  scope. Same-user workers are still not OS-confined (see Recursion section); this closes
-  the obvious path, not every path. The launcher's token file belongs outside roots too.
-- Durability: usage stops are their own table (usage_stops), so pruning jobs never lifts one;
-  pruning keeps v2 rows younger than 24 hours so the A3 caps cannot be reset by volume.
+  scope. ~~Same-user workers are still not OS-confined.~~ [Superseded for daemon workers
+  covered by the delegation switch. See Recursion and worker trust boundary.] The
+  launcher's token file belongs outside roots too.
+- Durability: usage stops have their own table (`usage_stops`), so pruning jobs never lifts one.
+  Pruning keeps recent v2 rows and rows associated with grants so job volume cannot reset
+  loop caps. Grant-associated rows can persist for the maximum grant lifetime beyond the
+  general `retain_jobs` limit.
 - The `usage_exhausted` state is produced only by the v2 entry point; v1 keeps reporting
   `failed` until cutover.
 - Revocation in Phase 1: the registry is re-read on every call and before launch; a
   disabled, expired or removed principal gets a generic auth error and cannot read results.
-  An unreadable or invalid registry fails closed. Stopping already-running jobs waits for
-  Jimmy's revocation ruling (still open).
+  An unreadable or invalid registry fails closed. ~~Stopping already-running jobs waits for
+  Jimmy's revocation ruling.~~ [Superseded for delegation trees by Decision 8.]
 
 ## Observed starting point
 
@@ -118,7 +126,7 @@ lifespan; `main` runs stdio. `config.py:load_config` loads once. `store.py:Store
 locks server.lock before opening/recovering SQLite; active jobs become interrupted, never resumed.
 `store.py:find_idempotent` is global. `supervisor.py:start` reads process environment depth;
 `paths.py` pins workspace fds; `procs.py:run_group` owns process-group cleanup.
-`docs/SECURITY.md` explicitly disclaims OS sandboxing and crash containment.
+The original `docs/SECURITY.md` disclaimed OS sandboxing and crash containment.
 These are source observations, not proof of the currently deployed process configuration.
 The initial checkout has staged additions and unstaged README edits; preserve them.
 
@@ -146,10 +154,9 @@ specified decision point. Revalidate before returning protected output after a w
 each stream event. Revocation closes streams and withholds results; cleanup continues. Data
 already emitted cannot be recalled. New operations use the new snapshot.
 
-Proposed revocation behavior, subject to Jimmy's decision: immediately refuse new calls,
-cancel queued jobs, request running-job termination, audit completion. A registry watcher
-supplements per-call checks so idle revoked sessions do not leave queued work eligible.
-Polling interval and cancellation latency must be measured and documented before approval.
+Delegation revalidates the slot and grant on job calls and polls active trees. The earlier
+proposal also called for other modes to cancel queued work and terminate running jobs on
+revocation. That broader rollout remains an open decision.
 
 ## Phase 1 authentication contract
 
@@ -235,21 +242,44 @@ gate. Unit installation and cutover are future operator actions, not part of Pha
 
 ## Recursion and worker trust boundary
 
-SPQR_BRIDGE_DEPTH remains defense in depth, checked by the forwarding client and propagated
-to workers. An HTTP header claiming depth cannot prove lineage: the daemon's environment
-stays at zero and a hostile child can lie. Passing a credential proves possession, not ancestry.
+~~The recursion gate is blocked pending a worker confinement design. Downstream workers
+receive empty MCP configuration.~~ [Superseded for eligible workers by Decision 8.]
 
-To satisfy hostile bridge→agent→bridge denial, workers must be unable to retrieve commander
-credentials or reach an authenticated commander proxy. Proposed boundary: separate daemon/
-credential identity and confined worker identity, explicit read-only workspace mounts, private
-HOME/XDG/provider-auth arrangement, no commander config/secret-store access, no inherited
-bridge sockets/fds, and restricted access to bridge ingresses. Preserve the one pinned workspace
-fd deliberately. Retain strict empty downstream MCP configuration and depth guard.
-Same-user unrestricted workers cannot satisfy this guarantee; do not claim they can.
-Exact sandbox/service design and provider-login compatibility require an isolated feasibility
-proof and Jimmy's approval. Until proven, the recursion gate is blocked and network rollout
-cannot pass. Commander credentials intentionally supplied by an operator remain authority;
-no bearer scheme can distinguish a copied credential from its rightful holder.
+- Set `[server] delegation = true` to enable bounded delegation in the shared daemon.
+  The setting defaults to `false`, which leaves worker-to-bridge starts disabled. The
+  standalone entry points reject delegation mode. Slot-started jobs are level 1.
+  `[server] delegation_max_level` accepts 1 through 3 and defaults to 3. Workers at the
+  configured limit receive no delegation credential.
+- The daemon records the parent task ID, root task ID and level for each job. It derives
+  those fields from its authenticated job record. `SPQR_BRIDGE_DEPTH` continues to guard
+  the slot forwarding path. Environment variables, headers and MCP arguments cannot set
+  the lineage.
+- Eligible Codex and OMP jobs receive a fresh credential and a private Unix socket exposed
+  through a stdio MCP forwarder. The daemon keeps only the digest in the job's authentication
+  record and binds verification to that socket's job. When execution ends, the credential
+  stops working and the socket is removed. Restart invalidates all old job credentials.
+  Claude jobs run confined with no bridge MCP. Command jobs receive no credential or bridge MCP.
+- In delegation mode, the daemon launches tool-capable workers under bubblewrap, Landlock and
+  a seccomp filter for Linux keyring syscalls.
+  The worker sees a private process namespace, home and runtime directories, selected
+  read-only runtime files and its pinned workspace. The workspace is writable only for
+  write jobs. The job socket is the only allowed local Unix socket endpoint for the worker.
+  A failed confinement setup prevents backend execution. See [Security](SECURITY.md)
+  for runtime requirements and the limits of the boundary.
+- A child uses the parent's originating grant and may only use agents within the parent's
+  scope, work within its workspace, and run within its remaining time. A read-only parent
+  can start only read-only children. Job credentials can look up or cancel only direct
+  children, and a job credential provides no slot identity or slot token.
+- Each root tree has one global concurrency permit and one reader/writer lease. The root
+  and its descendants share that reservation, so a parent waiting on a child can make
+  progress with the default global concurrency of 2. A parent can have one active direct
+  child. The root lease stays held through descendant cleanup and continues to exclude
+  unrelated writers when the tree holds a write lease.
+- Ending or cancelling a parent stops its descendants. The daemon rechecks the originating
+  grant and slot on job requests and polls at 0.5-second intervals while delegation is on.
+  Expiry, revocation or disabling the slot stops work in the tree. Usage exhaustion also
+  stops the tree. Loop caps count descendant work, with an additional hard limit of 10
+  admitted jobs per tree.
 
 ## Phase 1 persistence contract
 
@@ -261,7 +291,8 @@ export_status). Foreign/missing
 ownership checks precede every query response. No caller-controlled SQL identifiers.
 
 Admission checks idempotency, the global pending bound, current policy and the A3 caps, inserts
-the job and appends the admission audit, with no await in between (Amendment A3). No process
+the job and appends the admission audit. The gate awaits the supervisor, whose cap checks and
+job insert run without suspension (Amendment A3). The gate then appends the audit. No process
 launches before the insert. A duplicate matching receipt returns the same task reference; a
 mismatched request hash fails. Crash recovery records interrupted jobs before enabling admission.
 
@@ -273,13 +304,16 @@ no automatic deletion in v2. Planned test: prune original job, replay key, asser
 
 ## Ownership and permissions
 
-All get/wait/cancel/idempotency lookup paths filter principal ownership before returning any
-metadata or registering a waiter. Foreign and missing IDs return the same bounded error.
+Slot get/wait/cancel/idempotency lookup paths filter principal ownership before returning any
+metadata or registering a waiter. Job requests use direct-child ownership for lookup and
+cancellation and are scoped separately for idempotency. Foreign and missing IDs return the same bounded error.
 Validate IDs before SQL/dispatch. Scope list_agents/doctor to permitted agents and suppress
 host/control-plane details. Every execution uses the intersection of global agent policy and
 principal policy; no principal override can enable a disabled agent or grant global writes.
-Keep global concurrency=2, pending=8 and FIFO reader/writer lease. Preserve workspace pinning,
-environment allowlist, output caps and single runner cancellation semantics.
+The global defaults are two root concurrency permits and eight queued or active jobs, with
+a FIFO reader/writer lease. See Recursion and worker trust boundary for descendant scheduling.
+Preserve workspace pinning, environment allowlist, output caps and single runner cancellation
+semantics.
 
 [Money paragraph removed by Amendment A2: no budgets, reservations or dollar caps.]
 

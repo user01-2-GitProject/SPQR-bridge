@@ -59,6 +59,9 @@ async def _call(coro) -> dict[str, Any]:
 
 
 def build_server(cfg: BridgeConfig) -> MCPServer:
+    if cfg.server.delegation:
+        raise ValueError("delegation requires the shared bridge daemon")
+    cfg.check_runtime_roots()
     holder: dict[str, Supervisor] = {}
 
     @asynccontextmanager
@@ -151,6 +154,8 @@ def main(argv: list[str] | None = None) -> None:
         ap.error("--config is required")
     try:
         cfg = load_config(args.config)
+        if cfg.server.delegation:
+            raise ValueError("delegation requires the shared bridge daemon")
     except ValueError as e:
         print(f"spqr-bridge: {e}", file=sys.stderr)
         sys.exit(2)

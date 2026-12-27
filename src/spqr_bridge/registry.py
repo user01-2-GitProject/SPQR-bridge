@@ -22,7 +22,7 @@ from pydantic import (AwareDatetime, BaseModel, ConfigDict, Field, ValidationErr
                       model_validator)
 
 MAX_REGISTRY_BYTES = 256 * 1024
-MAX_GRANT_LIFETIME = timedelta(hours=24)
+MAX_GRANT_LIFETIME = timedelta(days=3650)  # jimmy, Dec 4: grants must not quietly expire
 TRANSPORTS = ("stdio", "http")
 _ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -85,7 +85,7 @@ class Grant(_Strict):
         if self.issued_at > datetime.now(timezone.utc):
             raise ValueError("grant issued_at is in the future")
         if not (self.issued_at < self.expires_at <= self.issued_at + MAX_GRANT_LIFETIME):
-            raise ValueError("grant must expire after issue and within 24 hours of it")
+            raise ValueError("grant must expire after issue and within 3650 days of it")
         return self
 
 
