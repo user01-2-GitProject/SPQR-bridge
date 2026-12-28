@@ -8,15 +8,24 @@ same-user process from moving the directory itself (or an ancestor) out of the a
 launch; enforcement of what the agent may touch remains the backend CLI's own.
 """
 
+from __future__ import annotations
+
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
-_PROC_FD_PREFIX = "/proc/self/fd/"
-
 
 class PathPolicyError(ValueError):
     pass
+
+
+def paths_overlap(left: Path, right: Path) -> bool:
+    return left.is_relative_to(right) or right.is_relative_to(left)
+
+
+def check_runtime_workspace(workspace: Path, runtime_paths: tuple[Path, ...]) -> None:
+    if any(paths_overlap(workspace, path) for path in runtime_paths):
+        raise PathPolicyError("workspace overlaps a protected bridge runtime path")
 
 
 def _check_policy(real: Path, allowed_roots: list[Path], exclude: list[Path]) -> Path:
@@ -58,7 +67,7 @@ class PinnedDir:
 
     @property
     def launch_cwd(self) -> str:
-        return f"{_PROC_FD_PREFIX}{self.fd}"
+        return f"/proc/self/fd/{self.fd}"
 
     def close(self) -> None:
         if self.fd >= 0:
@@ -69,7 +78,7 @@ class PinnedDir:
 def check_pinned(pinned: PinnedDir, allowed_roots: list[Path], exclude: list[Path] = ()) -> None:
     """Reject if the pinned object moved, or if the admitted path now names a different object."""
     try:
-        actual = Path(os.readlink(f"{_PROC_FD_PREFIX}{pinned.fd}"))
+        actual = Path(os.readlink(f"/proc/self/fd/{pinned.fd}"))
         st = os.stat(pinned.path)
     except OSError:
         raise PathPolicyError("workspace_changed: admitted directory is gone") from None

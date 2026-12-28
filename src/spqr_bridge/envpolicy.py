@@ -1,10 +1,13 @@
 """Minimal child environment and secret scrubbing."""
 
+from __future__ import annotations
+
 import os
 import re
 from pathlib import Path
 
 DEPTH_VAR = "SPQR_BRIDGE_DEPTH"
+JOB_TOKEN = "SPQR_DELEGATION_TOKEN"
 MAX_DEPTH = 1  # a bridge-launched agent may not itself start bridge tasks
 
 BASE_ALLOW = (
@@ -23,7 +26,7 @@ def current_depth() -> int:
 def build_env(tmpdir: Path, passthrough: list[str]) -> dict[str, str]:
     env = {k: os.environ[k] for k in BASE_ALLOW if k in os.environ}
     for name in passthrough:  # operator-configured NAMES only
-        if name in os.environ:
+        if name in os.environ and name != JOB_TOKEN:
             env[name] = os.environ[name]
     env["TMPDIR"] = str(tmpdir)
     env[DEPTH_VAR] = str(current_depth() + 1)
@@ -31,6 +34,7 @@ def build_env(tmpdir: Path, passthrough: list[str]) -> dict[str, str]:
 
 
 _SECRET_PATTERNS = [
+    re.compile(r"spqr_job_[A-Za-z0-9_\-]{43}"),
     re.compile(r"sk-[A-Za-z0-9_\-]{8,}"),
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{8,}"),
     re.compile(r"(?i)((?:api[_-]?key|token|secret|password)[\"']?\s*[:=]\s*[\"']?)[^\s\"',]{6,}"),

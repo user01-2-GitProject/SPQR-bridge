@@ -1,4 +1,4 @@
-"""Shipped plugin/extension manifests agree with each other and the package."""
+"""Shipped manifests agree with each other and the package."""
 
 import json
 from pathlib import Path
@@ -28,6 +28,7 @@ def test_openai_plugin_manifests():
     assert plugin["version"] == codex["version"] == gemini["version"]
     assert plugin["extensions"]["com.openai"]["requires_local_executor"] is True
     assert codex["requires_local_executor"] is True
+    assert (ROOT / codex["interface"]["logo"].removeprefix("./")).exists()
     interface = plugin["extensions"]["com.openai"]["interface"]
     assert len(interface["displayName"]) <= 30
     assert len(interface["shortDescription"]) <= 30
@@ -35,6 +36,15 @@ def test_openai_plugin_manifests():
     review = plugin["extensions"]["com.openai"]["review"]
     assert len(review["test_cases"]["positive"]) == 5
     assert len(review["test_cases"]["negative"]) == 3
+
+
+def test_every_manifest_icon_path_exists():
+    icons = [
+        _load(".codex-plugin/plugin.json")["interface"]["logo"],
+        _load("plugin.json")["extensions"]["com.openai"]["interface"]["logo"],
+    ]
+    for icon in icons:
+        assert (ROOT / icon.removeprefix("./")).is_file()
 
 
 def test_mcp_server_entries_are_local_stdio():

@@ -7,10 +7,13 @@ connecting pipes is never orphaned), the process group gets SIGTERM then SIGKILL
 reaped, and only then does the call return (or re-raise CancelledError).
 """
 
+from __future__ import annotations
+
 import asyncio
 import os
 import signal
 from dataclasses import dataclass
+from typing import Callable
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,7 @@ class ProcSpec:
     grace: float = 3.0
     out_cap: int = 2_000_000
     err_tail: int = 4096
+    on_end: Callable[[], None] | None = None
 
 
 @dataclass
@@ -118,6 +122,10 @@ async def run_group(spec: ProcSpec, stop: asyncio.Event | None = None) -> ProcRe
 
 
 async def _lifecycle(spec: ProcSpec, stop: asyncio.Event) -> ProcResult:
+    if stop.is_set():
+        return ProcResult("stopped")
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + spec.timeout
     try:
         # Never cancelled: if a stop arrives mid-spawn we still collect the Process and kill its group.
         proc = await asyncio.create_subprocess_exec(
@@ -126,7 +134,6 @@ async def _lifecycle(spec: ProcSpec, stop: asyncio.Event) -> ProcResult:
             pass_fds=spec.pass_fds, start_new_session=True)
     except OSError as e:
         return ProcResult("spawn_failed", error=e.strerror or type(e).__name__)
-    loop = asyncio.get_running_loop()
     out, err = _Buf(spec.out_cap), _Buf(spec.err_tail, tail=True)
     cap_hit = asyncio.Event()
     helpers: list[asyncio.Task] = []
@@ -140,16 +147,16 @@ async def _lifecycle(spec: ProcSpec, stop: asyncio.Event) -> ProcResult:
         waiter = asyncio.create_task(proc.wait())
         capw, stopw = asyncio.create_task(cap_hit.wait()), asyncio.create_task(stop.wait())
         helpers += [*readers, waiter, capw, stopw]
-        deadline = loop.time() + spec.timeout
         open_readers = set(readers)
         outcome = "timeout"
         while (remaining := deadline - loop.time()) > 0:
-            done, _ = await asyncio.wait({waiter, capw, stopw, *open_readers}, timeout=remaining,
+            interval = min(remaining, 0.1) if spec.on_end is not None else remaining
+            done, _ = await asyncio.wait({waiter, capw, stopw, *open_readers}, timeout=interval,
                                          return_when=asyncio.FIRST_COMPLETED)
             for r in done & open_readers:
                 r.result()              # a pipeline error propagates after cleanup below
                 open_readers.discard(r)
-            if waiter in done:
+            if waiter in done or proc.returncode is not None:
                 outcome = "exited"
             elif capw in done:
                 outcome = "output_limit"
@@ -159,6 +166,8 @@ async def _lifecycle(spec: ProcSpec, stop: asyncio.Event) -> ProcResult:
                 continue
             break
     finally:
+        if spec.on_end is not None:
+            spec.on_end()
         # Always signal the group: also reaps descendants left behind after a clean exit.
         gone = await kill_group(proc.pid, spec.grace)
         await proc.wait()

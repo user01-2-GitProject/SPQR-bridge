@@ -4,7 +4,9 @@
 
 [server]
 state_dir = "/ABSOLUTE/PATH/TO/SPQR/.state"   # one live server per state_dir (exclusive lock)
-allowed_roots = ["/ABSOLUTE/PATH/TO/SPQR"]    # launch-cwd allowlist; NOT an OS sandbox
+# Use a worker area separate from the running bridge, config, Python environment,
+# enabled executables, registry, socket directory and state.
+allowed_roots = ["/ABSOLUTE/PATH/TO/SPQR/workspaces"]
 max_concurrency = 2
 max_pending = 8
 default_timeout_seconds = 600
@@ -37,24 +39,24 @@ enabled = false                 # no enforced file restriction; write is rejecte
 [agents.hermes]
 adapter = "hermes"
 binary = "/ABSOLUTE/PATH/TO/hermes"
-enabled = false                 # Hermes 1.0.0 has no enforced read-only lock; see the README table
-allow_write = false             # rejected by config validation for this adapter
-# profile = "hermes-worker"     # the operator picks their own worker profile name; unset = no --profile flag
+enabled = false                 # Hermes has no enforced read-only lock
+allow_write = false
+# profile = "hermes-worker"
 
 [agents.gemini]
 adapter = "gemini"
 binary = "/ABSOLUTE/PATH/TO/gemini"
-enabled = true
-allow_write = false             # read_only only: --approval-mode plan --skip-trust
+enabled = false                 # plan mode is read-only; write is rejected by config validation
+allow_write = false
 
 [agents.droid]
 adapter = "droid"
 binary = "/ABSOLUTE/PATH/TO/droid"
-enabled = true
-allow_write = false             # read_only only: droid exec with its default autonomy level
+enabled = false                 # default autonomy level is read-only; write is rejected by config validation
+allow_write = false
 
 [agents.pi]
 adapter = "pi"
 binary = "/ABSOLUTE/PATH/TO/pi"
-enabled = true
-allow_write = false             # read_only only: --tools read,grep,find,ls
+enabled = false                 # only read/grep/find/ls tools are passed; write is rejected by config validation
+allow_write = false

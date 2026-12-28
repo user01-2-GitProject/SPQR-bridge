@@ -41,8 +41,8 @@
           "Check SPQR Bridge agent readiness with doctor."
         ],
         "brandColor": "#5C1A1B",
-        "composerIcon": "./.claude-plugin/icon.png",
-        "logo": "./.claude-plugin/icon.png"
+        "composerIcon": "./icon.png",
+        "logo": "./icon.png"
       },
       "review": {
         "test_cases": {
@@ -108,3 +108,4 @@
     }
   }
 }
+

@@ -4,16 +4,22 @@ Callers never supply argv, env, model or provider. The prompt always travels on 
 so task text beginning with "-" or "@" is never interpreted as a flag or file reference.
 """
 
+from __future__ import annotations
+
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .confinement import MCP_NAME, OMP_OVERLAY, confinement_argv, mcp_argv
 from .config import AgentConfig
-from .envpolicy import scrub
+from .envpolicy import JOB_TOKEN, scrub
 
 CLAUDE_READ_TOOLS = "Read,Grep,Glob"
 CLAUDE_WRITE_TOOLS = "Read,Grep,Glob,Edit,Write"
+OMP_READ_TOOLS = "read,bash,grep,glob,todo"
+OMP_WRITE_TOOLS = OMP_READ_TOOLS + ",edit,write,ast_edit"
 PI_READ_TOOLS = "read,grep,find,ls"
 EMPTY_MCP = '{"mcpServers":{}}'
 
@@ -32,6 +38,7 @@ REQUIRED_FLAGS = {
                "--max-turns", "--output-format"],
     "codex": ["--json", "--ephemeral", "--ignore-user-config", "--sandbox", "--skip-git-repo-check"],
     "omp": ["--mode"],
+    "command": [],
     "hermes": ["--query-file", "--oneshot", "--format"],
     "gemini": ["--prompt", "--approval-mode", "--output-format", "--skip-trust"],
     "droid": ["--output-format"],
@@ -45,7 +52,7 @@ def expected_flags(agent: AgentConfig) -> list[str]:
 
 
 HELP_ARGV = {"claude": ["--help"], "codex": ["exec", "--help"], "omp": ["--help"],
-             "hermes": ["chat", "--help"], "gemini": ["--help"],
+             "command": ["--help"], "hermes": ["chat", "--help"], "gemini": ["--help"],
              "droid": ["exec", "--help"], "pi": ["--help"]}
 
 
@@ -72,12 +79,48 @@ def compose_prompt(task: str, context: str | None) -> bytes:
     return prompt.encode("utf-8")
 
 
+OMP_SCRATCH = ("agent/sessions", "logs", "run", "cache")
+OMP_READONLY = ("config.yml", "extensions", "memories", "skill-descriptions.db")
+
+
+def omp_sandbox_argv(agent: AgentConfig, workspace: Path, access: str) -> list[str]:
+    """bwrap prefix: whole filesystem read-only, private /tmp, omp's state read-only with
+    throwaway scratch dirs, hidden secret dirs, and the job workspace bound from the pinned
+    cwd (".", which the supervisor sets to /proc/self/fd/N), writable only for write jobs."""
+    omp_home = Path.home() / ".omp"
+    a = [str(agent.sandbox), "--die-with-parent", "--new-session",
+         "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+         "--setenv", "TMPDIR", "/tmp"]
+    if omp_home.is_dir():
+        a += ["--ro-bind", str(omp_home), str(omp_home)]
+        agent_dir = omp_home / "agent"
+        if agent_dir.is_dir():
+            # omp refreshes OAuth logins into agent/agent.db (SQLite, which needs its directory
+            # writable for -wal/-shm files). Its config and extensions stay read-only so a job
+            # cannot change how omp behaves outside the sandbox.
+            a += ["--bind", str(agent_dir), str(agent_dir)]
+            for ro in OMP_READONLY:
+                if (agent_dir / ro).exists():
+                    a += ["--ro-bind", str(agent_dir / ro), str(agent_dir / ro)]
+        for sub in OMP_SCRATCH:
+            if (omp_home / sub).is_dir():
+                a += ["--tmpfs", str(omp_home / sub)]
+    for h in agent.sandbox_hide:
+        a += ["--tmpfs", str(h)]
+    a += ["--bind" if access == "write" else "--ro-bind", ".", str(workspace),
+          "--chdir", str(workspace), "--"]
+    return a
+
+
 def build_invocation(agent: AgentConfig, task: str, context: str | None, workspace: Path,
-                     access: str) -> Invocation:
+                     access: str, *, delegation: bool = False, bridge_socket: Path | None = None,
+                     protected: tuple[Path, ...] = ()) -> Invocation:
     if access not in ("read_only", "write"):
         raise ValueError("access must be read_only or write")
     if access == "write" and not agent.allow_write:
         raise ValueError("write access is not permitted for this agent by server policy")
+    if bridge_socket is not None and (not delegation or agent.adapter not in ("codex", "omp")):
+        raise ValueError("this adapter has no delegation connection")
     b = str(agent.binary)
     stdin = compose_prompt(task, context)
     if agent.adapter == "claude":
@@ -94,26 +137,50 @@ def build_invocation(agent: AgentConfig, task: str, context: str | None, workspa
         argv = [b, "exec", "--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
                 "--sandbox", "workspace-write" if access == "write" else "read-only",
                 "-C", str(workspace), "-"]
+        if bridge_socket is not None:
+            command, *args = mcp_argv()
+            server = f"mcp_servers.{MCP_NAME}"
+            argv[-1:-1] = ["-c", f"{server}.command={json.dumps(command)}",
+                           "-c", f"{server}.args={json.dumps(args)}",
+                           "-c", f"{server}.env_vars={json.dumps([JOB_TOKEN])}"]
     elif agent.adapter == "omp":
-        if access == "write":
+        if access == "write" and agent.sandbox is None:
             raise ValueError("omp has no enforced file restriction; write is unsupported")
-        argv = [b, "-p", "--mode", "json"]
+        # text mode prints only the final answer; json mode streams every thinking delta and
+        # blew through max_output_bytes on long jobs.
+        argv = [b, "-p", "--mode", "text"]
+        if agent.model:
+            argv += ["--model", agent.model]
+        if access == "write":
+            argv += ["--approval-mode", "yolo"]  # the sandbox, not omp's prompts, is the boundary
+        if delegation:
+            argv += ["--config", OMP_OVERLAY, "--no-session", "--no-extensions", "--no-skills"]
+            if bridge_socket is None:
+                argv += ["--no-tools"]
+            else:
+                # --only-mcp filters server discovery. --no-tools would suppress the job server.
+                argv += ["--only-mcp", MCP_NAME]
+            argv += ["--tools", OMP_WRITE_TOOLS if access == "write" else OMP_READ_TOOLS]
+        elif agent.sandbox is not None:
+            argv = omp_sandbox_argv(agent, workspace, access) + argv
+    elif agent.adapter == "command":
+        if access == "write":
+            raise ValueError("command write access is unsupported")
+        argv = [b, *agent.argv]
     elif agent.adapter == "hermes":
-        # Verified against Hermes 1.0.0 help: `chat --query-file -` reads the prompt from stdin,
-        # `--format stream-json` is JSONL. No read-only flag exists, so config rejects write.
-        argv = [b, *(["--profile", agent.profile] if agent.profile else []),
+        argv = [b, *( ["--profile", agent.profile] if agent.profile else []),
                 "chat", "--oneshot", "--query-file", "-", "--format", "stream-json", "--source", "tool"]
     elif agent.adapter == "gemini":
-        # `-p ""` is appended to stdin, so the task still travels on stdin only. --skip-trust is
-        # required: an untrusted cwd silently downgrades --approval-mode plan back to default.
         argv = [b, "-p", "", "--approval-mode", "plan", "--output-format", "json", "--skip-trust"]
     elif agent.adapter == "droid":
-        # Read-only is droid's own default autonomy level; never pass --auto or --skip-permissions-unsafe.
         argv = [b, "exec", "-o", "json"]
     elif agent.adapter == "pi":
         argv = [b, "--print", "--mode", "json", "--no-session", "--tools", PI_READ_TOOLS]
     else:  # pragma: no cover - config validation prevents this
         raise ValueError("unknown adapter")
+    if delegation and agent.adapter != "command":
+        argv[0] = "/run/spqr-bin/" + agent.binary.name
+        argv = confinement_argv(agent, workspace, access, bridge_socket, protected) + argv
     return Invocation(argv=argv, stdin=stdin)
 
 
@@ -169,7 +236,7 @@ def _parse_claude(out: bytes) -> ParseResult:
         objs = _json_lines(out)  # stream-json style fallback: use the final result object
         o = next((x for x in reversed(objs) if x.get("type") == "result"), None)
     if not isinstance(o, dict) or o.get("type") != "result":
-        return ParseResult(False, "", "malformed_output: no result envelope")  # Claude and Droid shape
+        return ParseResult(False, "", "malformed_output: no Claude result envelope")
     usage = normalize_usage(o.get("usage"), {k: o[k] for k in CLAUDE_TOP_METRICS if k in o})
     denials = _denials(o.get("permission_denials"))
     sid, sid_ok = _sid(o.get("session_id"))
@@ -179,6 +246,10 @@ def _parse_claude(out: bytes) -> ParseResult:
     subtype = o.get("subtype")
     if o.get("is_error") is not False or subtype != "success":
         detail = subtype[:64] if isinstance(subtype, str) else "is_error"
+        if subtype == "success" and text.strip():
+            # Claude reports CLI-level failures (expired login, bad flags) as subtype "success"
+            # with is_error true; the reason is only in the result text.
+            detail = text.strip().splitlines()[0][:200]
         return ParseResult(False, text, f"backend_error: {detail}", sid, usage, denials)
     if not text.strip():
         return ParseResult(False, "", "malformed_output: empty or missing result text", sid, usage, denials)
@@ -215,20 +286,6 @@ def _parse_codex(out: bytes) -> ParseResult:
     return ParseResult(True, text, None, sid, usage)
 
 
-def _parse_omp(out: bytes) -> ParseResult:
-    # UNVERIFIED best effort: OMP's JSON schema was never confirmed and OMP is disabled by default.
-    # Unlike Claude/Codex this does not prove the backend completed its turn.
-    objs = _json_lines(out)
-    for o in reversed(objs):
-        for k in ("result", "text", "content"):
-            if isinstance(o.get(k), str) and o[k]:
-                return ParseResult(True, o[k], None, o.get("session_id"), {})
-    raw = out.decode("utf-8", "replace").strip()
-    if raw:
-        return ParseResult(True, raw, None)
-    return ParseResult(False, "", "malformed_output: empty output")
-
-
 def _parse_hermes(out: bytes) -> ParseResult:
     objs = _json_lines(out)
     if not objs:
@@ -249,12 +306,10 @@ def _parse_hermes(out: bytes) -> ParseResult:
         return ParseResult(False, "", "malformed_output: session_id is not a string", None, usage)
     if result is None:
         return ParseResult(False, text, "malformed_output: no result event", sid, usage)
-    code = result.get("exit_code")
-    err = result.get("error")
-    if err:
-        return ParseResult(False, text, f"backend_error: {str(err)[:500]}", sid, usage)
-    if code != 0:
-        return ParseResult(False, text, f"backend_error: result exit_code {code}", sid, usage)
+    if result.get("error"):
+        return ParseResult(False, text, f"backend_error: {str(result['error'])[:500]}", sid, usage)
+    if result.get("exit_code") != 0:
+        return ParseResult(False, text, f"backend_error: result exit_code {result.get('exit_code')}", sid, usage)
     if not text.strip():
         return ParseResult(False, "", "malformed_output: empty or missing result text", sid, usage)
     return ParseResult(True, text, None, sid, usage)
@@ -262,20 +317,20 @@ def _parse_hermes(out: bytes) -> ParseResult:
 
 def _parse_gemini(out: bytes) -> ParseResult:
     try:
-        o = json.loads(out.decode("utf-8", "replace"))
+        result = json.loads(out.decode("utf-8", "replace"))
     except ValueError:
         return ParseResult(False, "", "malformed_output: output is not one JSON document")
-    if not isinstance(o, dict):
+    if not isinstance(result, dict):
         return ParseResult(False, "", "malformed_output: no result object")
-    sid, sid_ok = _sid(o.get("session_id"))
-    usage = normalize_usage(o.get("stats"))
+    sid, sid_ok = _sid(result.get("session_id"))
+    usage = normalize_usage(result.get("stats"))
     if not sid_ok:
         return ParseResult(False, "", "malformed_output: session_id is not a string", None, usage)
-    err = o.get("error")
-    if err:
-        msg = err.get("message") if isinstance(err, dict) else err
-        return ParseResult(False, "", f"backend_error: {str(msg)[:500]}", sid, usage)
-    text = o.get("response")
+    if result.get("error"):
+        error = result["error"]
+        message = error.get("message") if isinstance(error, dict) else error
+        return ParseResult(False, "", f"backend_error: {str(message)[:500]}", sid, usage)
+    text = result.get("response")
     if not isinstance(text, str) or not text.strip():
         return ParseResult(False, "", "malformed_output: empty or missing response", sid, usage)
     return ParseResult(True, text, None, sid, usage)
@@ -285,23 +340,26 @@ def _parse_pi(out: bytes) -> ParseResult:
     objs = _json_lines(out)
     if not objs:
         return ParseResult(False, "", "malformed_output: no JSON events")
-    sid, text, settled, err, sid_ok = None, "", False, None, True
+    sid, text, settled, error, sid_ok = None, "", False, None, True
     for o in objs:
         t = o.get("type")
         if t == "session":
             sid, sid_ok = _sid(o.get("id"))
-        elif t == "message_end" and isinstance(o.get("message"), dict) and o["message"].get("role") == "assistant":
-            c = o["message"].get("content")
-            if isinstance(c, str):
-                text = c
-            elif isinstance(c, list):
-                text = "".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+        elif t == "message_end" and isinstance(o.get("message"), dict):
+            message = o["message"]
+            if message.get("role") == "assistant":
+                content = message.get("content")
+                if isinstance(content, str):
+                    text = content
+                elif isinstance(content, list):
+                    text = "".join(p.get("text", "") for p in content
+                                   if isinstance(p, dict) and p.get("type") == "text")
         elif t in ("agent_end", "agent_settled"):
             settled = True
         elif t == "auto_retry_end" and o.get("finalError"):
-            err = o["finalError"]
-    if err:
-        return ParseResult(False, text, f"backend_error: {str(err)[:500]}", sid)
+            error = o["finalError"]
+    if error:
+        return ParseResult(False, text, f"backend_error: {str(error)[:500]}", sid)
     if not sid_ok:
         return ParseResult(False, "", "malformed_output: session id is not a string")
     if not settled:
@@ -311,9 +369,73 @@ def _parse_pi(out: bytes) -> ParseResult:
     return ParseResult(True, text, None, sid)
 
 
+def _omp_text(message: object) -> str:
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return ""
+    parts = message.get("content")
+    if not isinstance(parts, list):
+        return ""
+    return "".join(p["text"] for p in parts if isinstance(p, dict) and p.get("type") == "text"
+                   and isinstance(p.get("text"), str))
+
+
+def _parse_omp(out: bytes) -> ParseResult:
+    # OMP v18 event stream, observed live 2026-10-22: session, ..., message_end, turn_end, agent_end.
+    # agent_end carries the whole conversation; its last assistant message is the answer.
+    objs = _json_lines(out)
+    sid = next((o["id"] for o in objs if o.get("type") == "session" and isinstance(o.get("id"), str)), None)
+    end = next((o for o in reversed(objs) if o.get("type") == "agent_end"), None)
+    if end is not None:
+        messages = end.get("messages") if isinstance(end.get("messages"), list) else []
+        text = next((t for t in (_omp_text(m) for m in reversed(messages)) if t.strip()), "")
+        if text.strip():
+            return ParseResult(True, text, None, sid, {})
+        return ParseResult(False, "", "malformed_output: agent_end without assistant text", sid, {})
+    # Older or unknown output: best effort, and it does not prove the turn completed.
+    for o in reversed(objs):
+        for k in ("result", "text", "content"):
+            if isinstance(o.get(k), str) and o[k]:
+                return ParseResult(True, o[k], None, o.get("session_id"), {})
+    raw = out.decode("utf-8", "replace").strip()
+    if raw:
+        return ParseResult(True, raw, None)
+    return ParseResult(False, "", "malformed_output: empty output")
+
+
+def _parse_omp_any(out: bytes) -> ParseResult:
+    """omp now runs in text mode (final answer only); keep reading the old JSON event stream."""
+    first = out.lstrip()[:1]
+    if first == b"{":
+        try:
+            if isinstance(json.loads(out.lstrip().split(b"\n", 1)[0]).get("type"), str):
+                return _parse_omp(out)
+        except ValueError:
+            pass
+    return _parse_text(out)
+
+
+# Phrases backends use when an account's usage window/quota is spent. Matched only on runs the
+# backend itself reported as failed, never on a successful answer. Best effort: unrecognised
+# exhaustion stays `failed`. (Unrelated to USAGE_KEYS above, which are token counts.)
+USAGE_EXHAUSTED = re.compile(
+    r"usage limit|hit your (?:usage )?limit|usage_limit_reached|out of (?:extra )?usage|"
+    r"quota (?:exceeded|exhausted)|insufficient_quota|weekly limit", re.IGNORECASE)
+
+
+def is_usage_exhausted(pr: "ParseResult", stderr_tail: str | None) -> bool:
+    if pr.ok:
+        return False
+    return any(USAGE_EXHAUSTED.search(t) for t in (pr.error, pr.text, stderr_tail) if t)
+
+
+def _parse_text(out: bytes) -> ParseResult:
+    text = out.decode("utf-8", "replace").strip()
+    return ParseResult(True, text, None) if text else ParseResult(False, "", "malformed_output: empty output")
+
+
 def parse_output(adapter: str, out: bytes, returncode: int) -> ParseResult:
-    r = {"claude": _parse_claude, "codex": _parse_codex, "omp": _parse_omp,
-         "hermes": _parse_hermes, "gemini": _parse_gemini,
+    r = {"claude": _parse_claude, "codex": _parse_codex, "omp": _parse_omp_any,
+         "command": _parse_text, "hermes": _parse_hermes, "gemini": _parse_gemini,
          "droid": _parse_claude, "pi": _parse_pi}[adapter](out)
     if returncode != 0:
         detail = r.error or "backend reported no error detail"

@@ -20,3 +20,11 @@ def test_shipped_config_conservative(name):
     assert all(a.allow_write is False for a in cfg.agents.values())
     assert all(a.live_verified is False for a in cfg.agents.values())
     assert cfg.agents["claude"].max_budget_usd is not None
+
+
+def test_operator_local_config_validates():
+    """Operator readiness and permissions may intentionally differ from shipped defaults."""
+    p = CONFIG_DIR / "bridge.local.toml"
+    if not p.exists():
+        pytest.skip("local operator config not present")
+    load_config(p)

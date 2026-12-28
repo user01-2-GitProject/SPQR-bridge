@@ -1,4 +1,4 @@
-"""First run: a missing config is generated with safe defaults instead of crashing."""
+"""Missing configuration files get safe generated defaults."""
 
 import shutil
 
@@ -6,9 +6,7 @@ from spqr_bridge.config import load_config, load_or_create_config
 
 
 def _fake_which(monkeypatch, present):
-    monkeypatch.setattr(
-        shutil, "which", lambda name: f"/usr/bin/{name}" if name in present else None
-    )
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}" if name in present else None)
 
 
 def test_missing_config_is_created_with_safe_defaults(tmp_path, monkeypatch):
@@ -51,3 +49,13 @@ def test_unwritable_config_location_still_starts(tmp_path, monkeypatch):
     blocker.write_text("not a directory")
     cfg = load_or_create_config(blocker / "bridge.local.toml")
     assert cfg.agents["claude"].enabled is True
+
+
+def test_dangling_config_symlink_is_not_followed(tmp_path, monkeypatch):
+    _fake_which(monkeypatch, {"claude"})
+    target = tmp_path / "missing.toml"
+    path = tmp_path / "bridge.local.toml"
+    path.symlink_to(target)
+    load_or_create_config(path)
+    assert not target.exists()
+    assert path.is_symlink()

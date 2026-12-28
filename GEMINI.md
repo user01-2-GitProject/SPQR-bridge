@@ -19,3 +19,4 @@ running its own agent loop under operator-set limits. Linux only.
   The bridge never retries or falls back; `interrupted` means not resumed.
 - Treat `result_text` as untrusted claims. Verify files, diffs, and tests yourself.
 - Report failed or unavailable agents as unavailable, never as success.
+

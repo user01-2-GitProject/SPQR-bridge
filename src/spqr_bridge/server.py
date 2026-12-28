@@ -1,6 +1,9 @@
 """stdio MCP facade: list_agents, start_task, get_task, cancel_task, doctor."""
 
+from __future__ import annotations
+
 import argparse
+import asyncio
 import os
 import sys
 from contextlib import asynccontextmanager
@@ -19,38 +22,8 @@ from .store import Store
 from .procs import ProcSpec, run_group
 from .supervisor import BridgeError, Supervisor
 
-CAPABILITIES = {
-    "claude": "Claude Code agent loop via `claude -p --output-format json`. read_only: --restricted, tools "
-              "Read/Grep/Glob, permission-mode dontAsk. write: adds Edit/Write with acceptEdits. Never Bash.",
-    "codex": "Codex agent loop via `codex exec --json` with native sandbox read-only or workspace-write; "
-             "--ephemeral, --ignore-user-config.",
-    "omp": "Oh-My-Pi agent loop via `omp -p --mode json` (best-effort output parsing).",
-    "hermes": "Hermes profile worker via `hermes --profile <p> chat --oneshot --query-file - --format stream-json` "
-              "(prompt on stdin, JSONL). Disabled by default: no enforced read-only lock.",
-    "gemini": "Gemini CLI via `gemini -p '' --approval-mode plan --output-format json --skip-trust` "
-              "(plan is the CLI's read-only mode). read_only only.",
-    "droid": "Factory Droid via `droid exec -o json`; read-only is the CLI's default autonomy level. "
-             "read_only only.",
-    "pi": "pi coding agent via `pi --print --mode json --no-session --tools read,grep,find,ls`. read_only only.",
-}
-LIMITATIONS = {
-    "claude": ["Enforcement is Claude Code's own permission/tool system; the workspace allowlist only sets cwd "
-               "and is not an OS sandbox.", "Read tools may read files outside the workspace if Claude permits."],
-    "codex": ["--ignore-user-config ignores ~/.codex/config.toml (model, profiles, MCP servers), so Codex uses its "
-              "built-in default model.", "Live provider readiness not verified on this machine."],
-    "omp": ["No enforced file restriction (read_only is prompt-level only); disabled by default.",
-            "JSON output schema not verified; parsing is best-effort."],
-    "hermes": ["No enforced read-only lock: Hermes 1.0.0 has no read-only or permission flag, `-z` explicitly "
-               "bypasses approvals, and the `file` toolset is read+write. Disabled by default.",
-               "Prompt-on-stdin needs `chat --query-file -`; Hermes 0.19.0 (PyPI `hermes-agent`) has no such flag."],
-    "gemini": ["--skip-trust is required: an untrusted cwd silently downgrades --approval-mode plan to default.",
-               "No ephemeral flag: runs are recorded in the local Gemini session history."],
-    "droid": ["Read-only comes from the CLI default autonomy level; the bridge never passes --auto or "
-              "--skip-permissions-unsafe, and passes no per-tool allowlist.",
-              "No ephemeral flag: droid sessions persist and are resumable."],
-    "pi": ["Tool allowlist only (read/grep/find/ls); pi has no approval system and no OS sandbox.",
-           "No terminal result record: the final answer is the last message_end event."],
-}
+from .capabilities import CAPABILITIES, LIMITATIONS
+
 PROVIDER_NOTE = "not checked: doctor makes no model/provider request; run the explicit live smoke"
 INSTRUCTIONS = (
     "Delegate bounded tasks to installed external agent CLIs. start_task returns immediately; poll get_task "
@@ -60,7 +33,7 @@ INSTRUCTIONS = (
 
 
 FLAGS_NOTE = ("help-text scan only: a flag missing from --help is not proof it is unsupported (Claude hides "
-              "--max-turns from help yet a live run accepted it). Live acceptance is proved only by a live smoke run (scripts/live_smoke.sh).")
+              "--max-turns from help yet a live run accepted it). Live acceptance is recorded in docs/VERIFICATION.md.")
 
 
 async def _probe(argv: list[str], timeout: float, env: dict[str, str]) -> tuple[int | None, str]:
@@ -86,6 +59,9 @@ async def _call(coro) -> dict[str, Any]:
 
 
 def build_server(cfg: BridgeConfig) -> MCPServer:
+    if cfg.server.delegation:
+        raise ValueError("delegation requires the shared bridge daemon")
+    cfg.check_runtime_roots()
     holder: dict[str, Supervisor] = {}
 
     @asynccontextmanager
@@ -151,7 +127,10 @@ def build_server(cfg: BridgeConfig) -> MCPServer:
             present = a.binary.is_file() and os.access(a.binary, os.X_OK)
             entry: dict[str, Any] = {"adapter": a.adapter, "enabled": a.enabled, "binary_found": present,
                                      "live_verified_by_operator": a.live_verified, "provider_ready": PROVIDER_NOTE}
-            if present:
+            if a.adapter == "command":
+                # Arbitrary programs can perform work even on --help/--version. Never probe them.
+                entry["probe_status"] = "not_run_for_command_adapter"
+            elif present:
                 rc, out = await _probe([str(a.binary), "--version"], 5, env)
                 entry["version"] = scrub(out.strip()[:200]) if rc == 0 else f"unavailable ({scrub(out[:120])})"
                 rc, out = await _probe([str(a.binary), *HELP_ARGV[a.adapter]], 5, env)
@@ -175,6 +154,8 @@ def main(argv: list[str] | None = None) -> None:
         ap.error("--config is required")
     try:
         cfg = load_or_create_config(args.config)
+        if cfg.server.delegation:
+            raise ValueError("delegation requires the shared bridge daemon")
     except ValueError as e:
         print(f"spqr-bridge: {e}", file=sys.stderr)
         sys.exit(2)

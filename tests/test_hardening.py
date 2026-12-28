@@ -1,7 +1,7 @@
 """Hardening regressions from the release-blocking review (Linux only).
 
 Every process here is the labelled FAKE agent fixture (tests/fixtures/fake_agent.py); no live models.
-Each test reproduces a reviewed defect behaviourally.
+Each test reproduces a reviewed defect behaviourally and was run RED before the fix (docs/HARDENING.md).
 """
 
 import asyncio
@@ -357,3 +357,60 @@ async def test_control_maps_and_fds_bounded(make_sup):
     maps = {k: len(v) for k, v in vars(sup).items() if isinstance(v, (dict, list, set))}
     assert sum(maps.values()) == 0, maps
     assert len(os.listdir("/proc/self/fd")) <= fds0
+
+
+@pytest.mark.parametrize("protected", ["source", "source_child", "config", "purelib", "platlib",
+                                      "binary", "binary_alias", "binary_chain"])
+def test_startup_refuses_roots_overlapping_bridge_runtime(env_setup, monkeypatch, protected):
+    from spqr_bridge import config as cfgmod
+
+    cfg_text, ws, _, tmp = env_setup
+    path = tmp / "bridge.toml"
+    text = cfg_text()
+    if protected in {"source", "source_child"}:
+        source = ws / "spqr_bridge"
+        source.mkdir()
+        monkeypatch.setattr(cfgmod, "__file__", str(source / "config.py"))
+        if protected == "source_child":
+            (source / "subdir").mkdir()
+            text = text.replace(f'allowed_roots = ["{ws}"]',
+                                f'allowed_roots = ["{source / "subdir"}"]')
+    elif protected == "config":
+        alias = ws / "bridge.toml"
+        alias.symlink_to(path)
+    elif protected in {"purelib", "platlib"}:
+        get_path = cfgmod.sysconfig.get_path
+        monkeypatch.setattr(cfgmod.sysconfig, "get_path",
+                            lambda name: str(ws / "site-packages") if name == protected else get_path(name))
+    elif protected == "binary":
+        binary = tmp / "bin" / "codex"
+        binary.unlink()
+        binary.symlink_to(ws / "codex")
+    elif protected == "binary_alias":
+        (ws / "bin").symlink_to(tmp / "bin", target_is_directory=True)
+        text = text.replace(str(tmp / "bin" / "codex"), str(ws / "bin" / "codex"))
+    elif protected == "binary_chain":
+        (ws / "codex").symlink_to(tmp / "bin" / "codex")
+        launcher = tmp / "launcher"
+        launcher.symlink_to(ws / "codex")
+        text = text.replace(str(tmp / "bin" / "codex"), str(launcher))
+    path.write_text(text)
+    with pytest.raises(cfgmod.ConfigError, match="overlaps protected bridge runtime path"):
+        load_config(alias if protected == "config" else path)
+
+
+async def test_workspace_refused_if_runtime_target_moves_inside_after_startup(env_setup):
+    from spqr_bridge.supervisor import BridgeError
+
+    cfg_text, ws, state, tmp = env_setup
+    config = tmp / "bridge.toml"
+    config.write_text(cfg_text())
+    sup = Supervisor(load_config(config), Store(state))
+    try:
+        binary = tmp / "bin" / "codex"
+        binary.rename(ws / "codex")
+        binary.symlink_to(ws / "codex")
+        with pytest.raises(BridgeError, match="workspace_denied.*protected bridge runtime"):
+            await sup.start("claude", "test", None, str(ws))
+    finally:
+        await sup.shutdown()

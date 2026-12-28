@@ -61,6 +61,8 @@ async def test_mcp_stdio_all_tools(env_setup):
             if g["terminal"]:
                 break
         assert g["state"] == "succeeded" and json.loads(g["result_text"])["fixture"] == "fake_agent"
+        assert g["dispatch_seal"]["seal"] == "unverified"
+        assert g["dispatch_seal"]["returned"]["has_result"] is True
 
         h = payload(await c.call_tool("start_task", {"agent_id": "claude", "task": f"FAKE_MODE=hang {tmp / 'p'}",
                                                      "workspace": str(ws)}))
