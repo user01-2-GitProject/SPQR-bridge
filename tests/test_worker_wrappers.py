@@ -23,6 +23,7 @@ def fake_cli(directory: Path, name: str) -> Path:
         "#!/usr/bin/env python3\n"
         "import json, os, socket, sys\n"
         "from pathlib import Path\n"
+        "probe = json.loads(Path(__file__).with_name('probe.json').read_text())\n"
         "task = sys.stdin.read()\n"
         "def write_marker(path):\n"
         "    if not path:\n"
@@ -32,20 +33,20 @@ def fake_cli(directory: Path, name: str) -> Path:
         "        return 'wrote'\n"
         "    except OSError:\n"
         "        return 'blocked'\n"
-        "outside = write_marker(os.environ.get('WRITE_OUTSIDE'))\n"
-        "workspace = write_marker(os.environ.get('WORKSPACE_MARKER'))\n"
+        "outside = write_marker(probe.get('WRITE_OUTSIDE'))\n"
+        "workspace = write_marker(probe.get('WORKSPACE_MARKER'))\n"
         "root_writable = os.access('/', os.W_OK)\n"
         "try:\n"
-        "    visible_home_secret = Path(os.environ['HOME_SECRET']).read_text()\n"
+        "    visible_home_secret = Path(probe['HOME_SECRET']).read_text()\n"
         "except OSError:\n"
         "    visible_home_secret = 'blocked'\n"
         "try:\n"
-        "    run_visible = Path(os.environ['HOST_RUNTIME_MARKER']).exists()\n"
+        "    run_visible = Path(probe['HOST_RUNTIME_MARKER']).exists()\n"
         "except OSError:\n"
         "    run_visible = False\n"
         "try:\n"
         "    with socket.socket(socket.AF_UNIX) as sock:\n"
-        "        sock.connect(os.environ['SOCKET_PATH'])\n"
+        "        sock.connect(probe['SOCKET_PATH'])\n"
         "    socket_result = 'connected'\n"
         "except OSError:\n"
         "    socket_result = 'blocked'\n"
@@ -59,7 +60,7 @@ def fake_cli(directory: Path, name: str) -> Path:
         "config = write_marker(config_path)\n"
         "data = write_marker(data_path)\n"
         "home_text = ' '.join(p.read_text(errors='replace') for p in home.rglob('*') if p.is_file())\n"
-        "print(json.dumps({'home_text': home_text, 'argv': sys.argv[1:], 'argv0': sys.argv[0], 'cwd': os.getcwd(), 'task': task,\n"
+        "print(json.dumps({'env': sorted(os.environ), 'ipc': os.readlink('/proc/self/ns/ipc'), 'home_text': home_text, 'argv': sys.argv[1:], 'argv0': sys.argv[0], 'cwd': os.getcwd(), 'task': task,\n"
         "    'outside': outside, 'workspace': workspace, 'root_writable': root_writable, 'config': config, 'data': data,\n"
         "    'home_secret': visible_home_secret, 'run_visible': run_visible, 'socket': socket_result,\n"
         "    'xdg_home': xdg_home, 'sibling': sibling,\n"
@@ -73,7 +74,9 @@ def run_wrapper(tmp_path: Path, kind: str, prompt: str, *, outside: Path | None 
                 missing_bwrap: bool = False, home: Path | None = None,
                 workspace: Path | None = None, socket_path: Path | None = None,
                 workspace_marker: Path | None = None, root_marker: Path | None = None,
-                home_secret: Path | None = None, cli_dir: Path | None = None) -> subprocess.CompletedProcess[str]:
+                home_secret: Path | None = None, cli_dir: Path | None = None,
+                login_items: tuple[str, ...] = ("/org/freedesktop/secrets/collection/test/1",),
+                ) -> subprocess.CompletedProcess[str]:
     home = home or tmp_path / "home"
     workspace = workspace or tmp_path / "workspace"
     bin_dir = cli_dir or tmp_path / "bin"
@@ -95,18 +98,21 @@ def run_wrapper(tmp_path: Path, kind: str, prompt: str, *, outside: Path | None 
     fake_cli(bin_dir, kind)
     busctl = bin_dir / "busctl"
     busctl.write_text("#!/bin/sh\n"
-                      """echo '{"type":"aoao","data":[["/org/freedesktop/secrets/collection/test/1"],[]]}'\n""")
+                      'case "$*" in *"SearchItems a{ss} 2 service gemini username antigravity") ;; *) exit 1 ;; esac\n'
+                      f"echo '{json.dumps({'data': [login_items, []]})}'\n")
     busctl.chmod(0o700)
     path_parts = [str(bin_dir)]
     if not missing_bwrap:
         path_parts.append("/usr/bin")
-    env = {**os.environ, "HOME": str(home), "PATH": os.pathsep.join(path_parts),
+    env = {**os.environ, "HOME": str(home), "PATH": os.pathsep.join(path_parts), "FAKE_API_KEY": "fake-secret"}
+    probe = {
            "HOST_RUNTIME_MARKER": os.environ["XDG_RUNTIME_DIR"],
            "HOME_SECRET": str(home_secret or home / ".secret"),
            "SOCKET_PATH": str(socket_path or tmp_path / "missing.sock"),
            "WORKSPACE_MARKER": str(workspace_marker or workspace / "workspace-marker")}
     if outside is not None:
-        env["WRITE_OUTSIDE"] = str(outside)
+        probe["WRITE_OUTSIDE"] = str(outside)
+    (bin_dir / "probe.json").write_text(json.dumps(probe))
     return subprocess.run(
         [sys.executable, str(WRAPPERS[kind])], input=prompt, text=True,
         capture_output=True, cwd=workspace, env=env, check=False,
@@ -222,13 +228,33 @@ def test_wrapper_rejects_symlinked_home(tmp_path):
     assert "symlink" in result.stderr.lower()
 
 
+@pytest.mark.parametrize("kind", ["opencode", "agy"])
+def test_job_gets_no_host_environment_or_shared_memory(tmp_path, kind):
+    result = run_wrapper(tmp_path, kind, "inspect")
+    assert result.returncode == 0, result.stderr
+    output = json.loads(result.stdout)
+    allowed = {"HOME", "PATH", "PWD", "TMPDIR", "CODEX_HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "USER"}
+    if kind == "agy":
+        allowed |= {"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"}
+    assert set(output["env"]) <= allowed
+    assert output["ipc"] != os.readlink("/proc/self/ns/ipc")
+
+
+@pytest.mark.parametrize("items", [(), ("/org/freedesktop/secrets/collection/a/1",
+                                        "/org/freedesktop/secrets/collection/b/2")])
+def test_agy_refuses_unless_exactly_one_login_matches(tmp_path, items):
+    result = run_wrapper(tmp_path, "agy", "inspect", login_items=items)
+    assert result.returncode == 127
+    assert f"expected one agy login in the keyring, found {len(items)}" in result.stderr
+
+
 def test_agy_proxy_reaches_only_its_own_keyring_item():
     sys.path.insert(0, str(ROOT / "scripts"))
     from worker_sandbox import _proxy_argv
 
     root = "/org/freedesktop/secrets"
     item = f"{root}/collection/login/7"
-    argv = _proxy_argv(7, "unix:path=/run/user/1000/bus", "/tmp/proxy/bus", [item])
+    argv = _proxy_argv(7, "unix:path=/run/user/1000/bus", "/tmp/proxy/bus", item)
     allowed = {
         f"DBus.Properties.Get@{root}", f"Secret.Service.OpenSession@{root}",
         f"Secret.Service.Unlock@{root}", f"Secret.Collection.SearchItems@{root}/aliases/default",
@@ -243,7 +269,8 @@ def test_job_sees_no_login_from_the_host_home(tmp_path, kind):
     home = tmp_path / "home"
     for relative in (".config/opencode/service.json", ".config/opencode/opencode.json",
                      ".local/share/opencode/auth.json", ".local/state/opencode/service.json",
-                     ".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/config/mcp.json"):
+                     ".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/config/mcp.json",
+                     ".gemini/settings.json"):
         path = home / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("fake-secret")

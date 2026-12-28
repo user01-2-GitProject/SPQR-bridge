@@ -33,7 +33,7 @@ PROTECTED_HOME_PATHS = (
 )
 AGY_MODEL = "gemini-4-hydrogen-high"
 AGY_READ_ONLY_NAMES = frozenset({
-    "installation_id", "settings.json", "trustedFolders.json",
+    "installation_id", "trustedFolders.json",
 })
 AGY_SETTINGS = json.dumps({
     "permissions": {
@@ -91,7 +91,7 @@ def _readonly_ancestors(targets: tuple[Path, ...]) -> tuple[Path, ...]:
     return tuple(sorted(ancestors, key=lambda path: (len(path.parts), str(path))))
 
 
-def _agy_login_items(bus: str) -> list[str]:
+def _agy_login_item(bus: str) -> str:
     found = subprocess.run(
         ["busctl", f"--address={bus}", "--json=short", "call", "org.freedesktop.secrets",
          "/org/freedesktop/secrets", "org.freedesktop.Secret.Service", "SearchItems", "a{ss}",
@@ -101,12 +101,12 @@ def _agy_login_items(bus: str) -> list[str]:
     if found.returncode != 0:
         raise RuntimeError("could not search the keyring for agy's login")
     items = [path for paths in json.loads(found.stdout)["data"] for path in paths]
-    if not items:
-        raise RuntimeError("agy's login is not in the keyring; run 'agy' once to sign in")
-    return items
+    if len(items) != 1:
+        raise RuntimeError(f"expected one agy login in the keyring, found {len(items)}; run 'agy' to sign in")
+    return items[0]
 
 
-def _proxy_argv(ready_fd: int, bus: str, socket: str, items: list[str]) -> list[str]:
+def _proxy_argv(ready_fd: int, bus: str, socket: str, item: str) -> list[str]:
     call = "--call=org.freedesktop.secrets=org.freedesktop"
     root = "/org/freedesktop/secrets"
     return [
@@ -117,7 +117,7 @@ def _proxy_argv(ready_fd: int, bus: str, socket: str, items: list[str]) -> list[
         f"{call}.Secret.Service.OpenSession@{root}",
         f"{call}.Secret.Service.Unlock@{root}",
         f"{call}.Secret.Collection.SearchItems@{root}/aliases/default",
-        *(f"{call}.Secret.Item.GetSecret@{item}" for item in items),
+        f"{call}.Secret.Item.GetSecret@{item}",
     ]
 
 
@@ -127,12 +127,12 @@ def _proxy() -> tuple[subprocess.Popen[bytes], int, str] | None:
     bus = os.environ.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path={runtime}/bus"
     if proxy_binary is None or not (runtime / "bus").exists():
         return None
-    items = _agy_login_items(bus)
+    item = _agy_login_item(bus)
     proxy_dir = Path(tempfile.mkdtemp(prefix="spqr-worker-bus-"))
     socket = proxy_dir / "bus"
     ready, child = os.pipe()
     proxy = subprocess.Popen(
-        _proxy_argv(child, bus, str(socket), items),
+        _proxy_argv(child, bus, str(socket), item),
         pass_fds=(child,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     os.close(child)
@@ -174,7 +174,8 @@ def _sandbox_argv(kind: str, cli: Path, workspace: Path, state: tuple[tuple[Path
         raise ValueError("CLI must not be placed directly in home")
     command = [
         shutil.which("bwrap") or "",
-        "--die-with-parent", "--new-session", "--unshare-pid",
+        "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+        "--cap-drop", "ALL", "--clearenv",
         "--tmpfs", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
         "--dir", "/run/spqr-seed",
     ]
@@ -203,9 +204,9 @@ def _sandbox_argv(kind: str, cli: Path, workspace: Path, state: tuple[tuple[Path
                 "--chdir", str(workspace),
                 "--setenv", "HOME", str(PRIVATE_HOME), "--setenv", "PATH", "/usr/bin:/bin",
                 "--setenv", "TMPDIR", "/tmp", "--setenv", "CODEX_HOME", str(PRIVATE_HOME / ".codex")]
-    for name in sorted(name for name in os.environ
-                       if name.startswith(("XDG_", "DBUS_", "SYSTEMD_"))):
-        command += ["--unsetenv", name]
+    for name in ("LANG", "LC_ALL", "TERM", "TZ", "USER"):
+        if name in os.environ:
+            command += ["--setenv", name, os.environ[name]]
     if proxy_socket is not None:
         command += ["--dir", "/run/spqr-job", "--dir", "/run/spqr-worker-runtime",
                     "--bind", proxy_socket, "/run/spqr-job/socket",
@@ -267,7 +268,7 @@ def run(kind: str) -> int:
         completed = subprocess.run(argv, input=task.encode("utf-8") if kind == "opencode" else None,
                                    check=False)
         return completed.returncode
-    except (OSError, RuntimeError, ValueError) as error:
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         print(f"{kind} worker: {error}", file=sys.stderr)
         return 127 if not isinstance(error, ValueError) else 2
     finally:
