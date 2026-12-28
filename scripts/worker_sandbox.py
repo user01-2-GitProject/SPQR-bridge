@@ -11,16 +11,16 @@ from pathlib import Path
 
 
 try:
-    from spqr_bridge.bootstrap import _BOOTSTRAP
+    from spqr_bridge.bootstrap import _BOOTSTRAP, internet_only
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-    from spqr_bridge.bootstrap import _BOOTSTRAP
+    from spqr_bridge.bootstrap import _BOOTSTRAP, internet_only
 
 
 MAX_TASK_BYTES = 100_000
 PRIVATE_HOME = Path("/home/spqr-worker")
 SYSTEM_PATHS = (
-    "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/hosts", "/etc/resolv.conf",
+    "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/hosts",
     "/etc/nsswitch.conf", "/etc/passwd", "/etc/group", "/etc/ld.so.cache", "/etc/localtime",
     "/etc/ssl/certs", "/etc/ssl/cert.pem", "/etc/ssl/openssl.cnf", "/etc/ca-certificates", "/etc/pki",
 )
@@ -176,6 +176,7 @@ def _sandbox_argv(kind: str, cli: Path, workspace: Path, state: tuple[tuple[Path
     command = [
         shutil.which("bwrap") or "",
         "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+        "--unshare-user", "--uid", str(os.getuid()), "--gid", str(os.getgid()),
         "--cap-drop", "ALL", "--clearenv",
         "--tmpfs", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
         "--dir", "/run/spqr-seed",
@@ -193,6 +194,7 @@ def _sandbox_argv(kind: str, cli: Path, workspace: Path, state: tuple[tuple[Path
     command.extend([arg for directory in _private_dirs((workspace, *cli_directories, *private_targets))
                     for arg in ("--dir", str(directory))])
     _system_mounts(command)
+    command += ["--ro-bind-data", "9", "/etc/resolv.conf"]
     _cli_mounts(command, cli)
     for directory in _readonly_ancestors((workspace,)):
         command += ["--chmod", "0555", str(directory)]
@@ -266,7 +268,7 @@ def run(kind: str) -> int:
                 raise RuntimeError("agy requires xdg-dbus-proxy and a session bus for keyring login")
         proxy_socket = proxy_info[2] if proxy_info else None
         argv = _sandbox_argv(kind, cli, workspace, state, task or "", proxy_socket, home)
-        completed = subprocess.run(argv, input=task.encode("utf-8") if kind == "opencode" else None,
+        completed = subprocess.run(internet_only(argv), input=task.encode("utf-8") if kind == "opencode" else None,
                                    check=False)
         return completed.returncode
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:

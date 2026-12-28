@@ -82,7 +82,8 @@ for name in (b"keyctl", b"add_key", b"request_key"):
             host.terminate()
 
 
-def test_confined_worker_can_only_connect_to_its_job_socket(tmp_path):
+@pytest.mark.parametrize("local_network", [False, True])
+def test_confined_worker_can_only_connect_to_its_job_socket(tmp_path, local_network):
     root = tmp_path
     workspace = root / "project"
     workspace.mkdir()
@@ -100,22 +101,25 @@ def test_confined_worker_can_only_connect_to_its_job_socket(tmp_path):
                 pytest.skip(f"host tool sandbox prohibits Unix socket bind: {exc}")
             sock.listen()
         endpoint.chmod(0o600)
-        tool = AgentConfig(adapter="codex", binary=Path("/usr/bin/python3"))
+        tool = AgentConfig(adapter="codex", binary=Path("/usr/bin/python3")).model_copy(
+            update={"local_network": local_network})
         script = """
 import socket, sys
 with socket.socket(socket.AF_UNIX) as sock:
     sock.connect(sys.argv[1])
-for address in (sys.argv[2], "\\0" + sys.argv[3]):
+refused = PermissionError if sys.argv[4] == "True" else (PermissionError, ConnectionRefusedError)
+for address, expected in ((sys.argv[2], PermissionError), ("\\0" + sys.argv[3], refused)):
     with socket.socket(socket.AF_UNIX) as sock:
         try:
             sock.connect(address)
-        except PermissionError:
+        except expected:
             pass
         else:
             raise AssertionError(f"connected to unrelated socket {address!r}")
 """
         argv = confinement_argv(tool, workspace, "read_only", endpoint)
-        argv += ["/run/spqr-bin/python3", "-I", "-c", script, str(JOB_SOCKET), str(exposed), abstract[1:]]
+        argv += ["/run/spqr-bin/python3", "-I", "-c", script, str(JOB_SOCKET), str(exposed), abstract[1:],
+                 str(local_network)]
         _run_sandbox(argv, cwd=workspace, env=confined_env(root, [], "test-credential"))
     finally:
         os.close(fd)
@@ -127,7 +131,8 @@ def test_delegation_adapter_wiring_and_token_scrubbing(tmp_path, monkeypatch):
     tool = AgentConfig(adapter="codex", binary=Path("/bin/sh"))
     argv = build_invocation(tool, "test", None, tmp_path, "read_only", delegation=True,
                             bridge_socket=tmp_path / "endpoint").argv
-    assert argv[0] == "/usr/bin/bwrap"
+    assert argv[0] == "/usr/bin/setpriv"
+    assert "/usr/bin/pasta" in argv and "/usr/bin/bwrap" in argv
     assert any(config.startswith("mcp_servers.spqr-bridge.command=") for config in argv)
     assert any(config.startswith("mcp_servers.spqr-bridge.env_vars=") for config in argv)
     argv = build_invocation(tool, "test", None, tmp_path, "read_only", delegation=True).argv
@@ -160,6 +165,26 @@ printf '%s' changed > changed.txt
     result = _run_sandbox(invocation.argv, cwd=workspace, env=confined_env(tmp_path, []))
     assert json.loads(result.stdout) == {"mcp": {"enableProjectConfig": False, "shared": False}}
     assert (workspace / "changed.txt").read_text() == "changed"
+
+
+@pytest.mark.parametrize("local_network,expected", [(False, "blocked"), (True, "connected")])
+def test_confined_worker_reaches_local_services_only_when_allowed(tmp_path, local_network, expected):
+    tool = AgentConfig(adapter="codex", binary=Path("/usr/bin/python3")).model_copy(
+        update={"local_network": local_network})
+    script = """
+import socket, sys
+try:
+    socket.create_connection(("127.0.0.1", int(sys.argv[1])), 1).close()
+    print("connected")
+except OSError:
+    print("blocked")
+"""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        argv = confinement_argv(tool, tmp_path / "project", "read_only")
+        argv += ["/run/spqr-bin/python3", "-I", "-c", script, str(server.getsockname()[1])]
+        (tmp_path / "project").mkdir()
+        result = _run_sandbox(argv, cwd=tmp_path / "project", env=confined_env(tmp_path, []))
+    assert result.stdout.strip() == expected
 
 
 def test_private_worker_directories_request_mode_0700(tmp_path):

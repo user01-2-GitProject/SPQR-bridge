@@ -1,5 +1,7 @@
 """Standard-library-only worker bootstrap executed inside bubblewrap."""
 
+import os
+
 _KEYRING_FILTER = r"""
 def deny_keyring_syscalls():
     seccomp = ctypes.CDLL("libseccomp.so.2")
@@ -102,3 +104,29 @@ for seed in Path("/run/spqr-seed").iterdir():
     shutil.copyfile(seed, destination)
 os.execv(sys.argv[command_at], sys.argv[command_at:])
 """
+
+PRIVATE_NETWORKS = ("10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+                    "192.168.0.0/16")
+DNS_ADDRESS = "169.254.1.1"
+GATEWAY = "192.0.2.1"
+NETWORK_SETUP = "\n".join((
+    "set -e",
+    *(f"/usr/bin/ip route add unreachable {network}" for network in PRIVATE_NETWORKS),
+    f"/usr/bin/ip route add {DNS_ADDRESS} via {GATEWAY}",
+    'exec "$@" 9<<EOF',
+    f"nameserver {DNS_ADDRESS}",
+    "EOF",
+    "",
+))
+
+
+def internet_only(command: list[str]) -> list[str]:
+    for program in (command[0], "/usr/bin/pasta", "/usr/bin/ip", "/usr/bin/setpriv"):
+        if not os.access(program, os.X_OK):
+            raise ValueError(f"{program} is required to confine jobs")
+    return [
+        "/usr/bin/setpriv", "--pdeathsig", "KILL",
+        "/usr/bin/pasta", "--quiet", "-4", "--config-net", "-a", "192.0.2.2", "-n", "24", "-g", GATEWAY,
+        "--no-map-gw", "--dns-forward", DNS_ADDRESS, "-t", "none", "-u", "none", "-T", "none", "-U", "none",
+        "--", "/bin/sh", "-c", NETWORK_SETUP, "sh", *command,
+    ]

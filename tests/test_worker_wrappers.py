@@ -4,6 +4,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,17 @@ def fake_cli(directory: Path, name: str) -> Path:
         "    socket_result = 'connected'\n"
         "except OSError:\n"
         "    socket_result = 'blocked'\n"
+        "def reach(host, port):\n"
+        "    try:\n"
+        "        socket.create_connection((host, port), 1).close()\n"
+        "        return 'connected'\n"
+        "    except OSError:\n"
+        "        return 'blocked'\n"
+        "network = {host: reach(host, probe['PORT']) for host in probe['HOSTS']}\n"
+        "if probe.get('SLEEP'):\n"
+        "    import subprocess, time\n"
+        "    subprocess.Popen(['/usr/bin/sleep', probe['SLEEP']], start_new_session=True, stdin=subprocess.DEVNULL)\n"
+        "    time.sleep(60)\n"
         "xdg_home = any(name.startswith('XDG_') and name.endswith('_HOME') for name in os.environ)\n"
         "home = __import__('pathlib').Path.home()\n"
         "sibling = Path(__file__).with_name(Path(__file__).name + '.sibling').read_text()\n"
@@ -60,7 +72,7 @@ def fake_cli(directory: Path, name: str) -> Path:
         "config = write_marker(config_path)\n"
         "data = write_marker(data_path)\n"
         "home_text = ' '.join(p.read_text(errors='replace') for p in home.rglob('*') if p.is_file())\n"
-        "print(json.dumps({'env': sorted(os.environ), 'core': resource.getrlimit(resource.RLIMIT_CORE), 'ipc': os.readlink('/proc/self/ns/ipc'), 'home_text': home_text, 'argv': sys.argv[1:], 'argv0': sys.argv[0], 'cwd': os.getcwd(), 'task': task,\n"
+        "print(json.dumps({'network': network, 'resolver': Path('/etc/resolv.conf').read_text(), 'uid': os.getuid(), 'env': sorted(os.environ), 'core': resource.getrlimit(resource.RLIMIT_CORE), 'ipc': os.readlink('/proc/self/ns/ipc'), 'home_text': home_text, 'argv': sys.argv[1:], 'argv0': sys.argv[0], 'cwd': os.getcwd(), 'task': task,\n"
         "    'outside': outside, 'workspace': workspace, 'root_writable': root_writable, 'config': config, 'data': data,\n"
         "    'home_secret': visible_home_secret, 'run_visible': run_visible, 'socket': socket_result,\n"
         "    'xdg_home': xdg_home, 'sibling': sibling,\n"
@@ -76,7 +88,8 @@ def run_wrapper(tmp_path: Path, kind: str, prompt: str, *, outside: Path | None 
                 workspace_marker: Path | None = None, root_marker: Path | None = None,
                 home_secret: Path | None = None, cli_dir: Path | None = None,
                 login_items: tuple[str, ...] = ("/org/freedesktop/secrets/collection/test/1",),
-                ) -> subprocess.CompletedProcess[str]:
+                hosts: tuple[str, ...] = (), port: int = 0, sleep: str = "",
+                ) -> subprocess.CompletedProcess[str] | subprocess.Popen[bytes]:
     home = home or tmp_path / "home"
     workspace = workspace or tmp_path / "workspace"
     bin_dir = cli_dir or tmp_path / "bin"
@@ -106,6 +119,7 @@ def run_wrapper(tmp_path: Path, kind: str, prompt: str, *, outside: Path | None 
         path_parts.append("/usr/bin")
     env = {**os.environ, "HOME": str(home), "PATH": os.pathsep.join(path_parts), "FAKE_API_KEY": "fake-secret"}
     probe = {
+           "HOSTS": hosts, "PORT": port, "SLEEP": sleep,
            "HOST_RUNTIME_MARKER": os.environ["XDG_RUNTIME_DIR"],
            "HOME_SECRET": str(home_secret or home / ".secret"),
            "SOCKET_PATH": str(socket_path or tmp_path / "missing.sock"),
@@ -113,10 +127,14 @@ def run_wrapper(tmp_path: Path, kind: str, prompt: str, *, outside: Path | None 
     if outside is not None:
         probe["WRITE_OUTSIDE"] = str(outside)
     (bin_dir / "probe.json").write_text(json.dumps(probe))
-    return subprocess.run(
-        [sys.executable, str(WRAPPERS[kind])], input=prompt, text=True,
-        capture_output=True, cwd=workspace, env=env, check=False,
-    )
+    argv = [sys.executable, str(WRAPPERS[kind])]
+    if sleep:
+        wrapper = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, cwd=workspace, env=env, start_new_session=True)
+        wrapper.stdin.write(prompt.encode())
+        wrapper.stdin.close()
+        return wrapper
+    return subprocess.run(argv, input=prompt, text=True, capture_output=True, cwd=workspace, env=env, check=False)
 
 
 @pytest.mark.parametrize("kind", ["opencode", "agy"])
@@ -249,6 +267,46 @@ def test_job_cannot_change_cli_folder_or_agy_state(tmp_path, target):
     result = run_wrapper(tmp_path, "agy", "inspect", outside=tmp_path / target)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["outside"] == "blocked"
+
+
+@pytest.mark.parametrize("kind", ["opencode", "agy"])
+def test_job_cannot_reach_this_computer_over_the_network(tmp_path, kind):
+    listed = json.loads(subprocess.run(["ip", "-j", "-4", "addr"], capture_output=True, check=True).stdout)
+    hosts = tuple(address["local"] for link in listed for address in link["addr_info"])
+    with socket.create_server(("0.0.0.0", 0)) as server:
+        port = server.getsockname()[1]
+        for host in hosts:
+            socket.create_connection((host, port), 1).close()
+        hosts += ("192.0.2.1",)
+        result = run_wrapper(tmp_path, kind, "inspect", hosts=hosts, port=port)
+    assert result.returncode == 0, result.stderr
+    output = json.loads(result.stdout)
+    assert "127.0.0.1" in hosts
+    assert output["network"] == dict.fromkeys(hosts, "blocked")
+    assert output["resolver"] == "nameserver 169.254.1.1\n"
+    assert output["uid"] == os.getuid()
+
+
+def test_killing_the_wrapper_kills_the_whole_job(tmp_path):
+    seconds = f"9{os.getpid()}"
+
+    def running() -> bool:
+        return subprocess.run(["pgrep", "-xf", f"/usr/bin/sleep {seconds}"], capture_output=True).returncode == 0
+
+    def wait_until(expected: bool) -> None:
+        deadline = time.monotonic() + 10
+        while running() is not expected and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert running() is expected
+
+    wrapper = run_wrapper(tmp_path, "opencode", "inspect", sleep=seconds)
+    try:
+        wait_until(True)
+        wrapper.kill()
+        wrapper.wait(timeout=5)
+        wait_until(False)
+    finally:
+        subprocess.run(["pkill", "-KILL", "-xf", f"/usr/bin/sleep {seconds}"])
 
 
 @pytest.mark.parametrize("items", [(), ("/org/freedesktop/secrets/collection/a/1",

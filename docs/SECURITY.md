@@ -59,8 +59,11 @@ claimed for macOS or Windows.
   rejects `keyctl`, `add_key` and `request_key` with `EPERM`. The worker cannot read, modify or
   join keyrings through those syscalls. The launch fails closed if the required bubblewrap
   namespaces, Landlock ABI 9, system Python bootstrap or libseccomp filter are unavailable.
-  Workers share the machine's loopback network and can reach local services; filesystem
-  confinement does not provide a network boundary.
+  Each job gets its own network through `pasta`. It reaches public IPv4 addresses, but not
+  loopback, private, link-local or Tailscale IPv4 ranges, and it has no IPv6. DNS goes through
+  `pasta` to the host's resolver. The launch fails if `pasta`, `ip` or `setpriv` is missing.
+  `local_network = true` on an omp agent turns this off for that agent, for a model server on
+  this computer. The OpenCode and agy worker scripts use the same network.
 - **Tree termination.** The daemon revalidates the slot and grant on job requests and polls
   active delegation jobs every 0.5 seconds. Revocation stops the affected tree. Parent exit,
   timeout or cancellation stops descendants, and usage exhaustion stops the tree. Cleanup
@@ -119,8 +122,8 @@ provider API key explicitly allowed by the operator.
 - A write parent and write child can modify the same workspace concurrently. Jobs can expose
   files and data that the operator makes available to the worker. Outputs are untrusted, and
   secret scrubbing is best effort.
-- Workers retain network access for provider calls. The boundary does not restrict TCP
-  traffic or prevent a worker from using authority copied into its workspace or forwarded
+- Workers retain network access for provider calls. The boundary does not restrict
+  traffic to public addresses or prevent a worker from using authority copied into its workspace or forwarded
   through operator-approved environment variables. Provider login material made available
   to the worker remains readable by that worker. Hard links and host bind mounts already
   inside a permitted workspace can expose externally sourced files.

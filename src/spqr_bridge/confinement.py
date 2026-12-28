@@ -7,7 +7,7 @@ import sys
 import sysconfig
 from pathlib import Path
 
-from .bootstrap import _BOOTSTRAP, _KEYRING_FILTER
+from .bootstrap import _BOOTSTRAP, _KEYRING_FILTER, internet_only
 from .config import AgentConfig
 from .envpolicy import BASE_ALLOW, JOB_TOKEN, build_env
 from .paths import paths_overlap
@@ -19,7 +19,7 @@ OMP_OVERLAY = "/run/spqr-omp-config.json"
 PRIVATE_HOME = Path("/run/spqr-home")
 
 _SYSTEM_PATHS = (
-    "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/hosts", "/etc/resolv.conf",
+    "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/hosts",
     "/etc/nsswitch.conf", "/etc/passwd", "/etc/group", "/etc/ld.so.cache", "/etc/localtime",
     "/etc/ssl/certs", "/etc/ssl/cert.pem", "/etc/ssl/openssl.cnf", "/etc/ca-certificates", "/etc/pki",
 )
@@ -65,6 +65,7 @@ def confinement_argv(agent: AgentConfig, workspace: Path, access: str,
             raise ValueError("confinement unavailable with a TCP D-Bus address")
 
     args = [str(BWRAP), "--unshare-all", "--unshare-user", "--share-net", "--die-with-parent", "--new-session",
+            "--uid", str(os.getuid()), "--gid", str(os.getgid()),
             "--cap-drop", "ALL", "--proc", "/proc", "--dev", "/dev",
             "--tmpfs", "/tmp", "--tmpfs", "/run",
             "--perms", "0700", "--dir", str(PRIVATE_HOME),
@@ -85,6 +86,10 @@ def confinement_argv(agent: AgentConfig, workspace: Path, access: str,
             args.extend(("--symlink", os.readlink(source), name))
         else:
             bind(source, name, optional=True)
+    if agent.local_network:
+        bind(Path("/etc/resolv.conf"), "/etc/resolv.conf", optional=True)
+    else:
+        args.extend(("--ro-bind-data", "9", "/etc/resolv.conf"))
 
     if agent.adapter == "codex":
         auth_home = Path(os.environ.get("CODEX_HOME", str(home / ".codex")))
@@ -109,4 +114,4 @@ def confinement_argv(agent: AgentConfig, workspace: Path, access: str,
     if agent.adapter == "omp":
         command = mcp_argv()
         args.extend((command[0], command[3]))
-    return args
+    return args if agent.local_network else internet_only(args)

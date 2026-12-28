@@ -415,10 +415,13 @@ class Supervisor:
                 return ProcResult("spawn_failed", error=str(e)), None
             if confined:
                 task, context = job.worker_input
-                inv = build_invocation(job.agent, task, context, job.ws.path,
-                                       "write" if job.write else "read_only",
-                                       delegation=True, bridge_socket=path,
-                                       protected=self.worker_protected)
+                try:
+                    inv = build_invocation(job.agent, task, context, job.ws.path,
+                                           "write" if job.write else "read_only",
+                                           delegation=True, bridge_socket=path,
+                                           protected=self.worker_protected)
+                except ValueError as e:
+                    return ProcResult("spawn_failed", error=str(e)), None
                 env = confined_env(tmp, job.agent.env_passthrough, token)
             else:
                 env = build_env(tmp, job.agent.env_passthrough)
