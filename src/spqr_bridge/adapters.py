@@ -79,39 +79,6 @@ def compose_prompt(task: str, context: str | None) -> bytes:
     return prompt.encode("utf-8")
 
 
-OMP_SCRATCH = ("agent/sessions", "logs", "run", "cache")
-OMP_READONLY = ("config.yml", "extensions", "memories", "skill-descriptions.db")
-
-
-def omp_sandbox_argv(agent: AgentConfig, workspace: Path, access: str) -> list[str]:
-    """bwrap prefix: whole filesystem read-only, private /tmp, omp's state read-only with
-    throwaway scratch dirs, hidden secret dirs, and the job workspace bound from the pinned
-    cwd (".", which the supervisor sets to /proc/self/fd/N), writable only for write jobs."""
-    omp_home = Path.home() / ".omp"
-    a = [str(agent.sandbox), "--die-with-parent", "--new-session",
-         "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
-         "--setenv", "TMPDIR", "/tmp"]
-    if omp_home.is_dir():
-        a += ["--ro-bind", str(omp_home), str(omp_home)]
-        agent_dir = omp_home / "agent"
-        if agent_dir.is_dir():
-            # omp refreshes OAuth logins into agent/agent.db (SQLite, which needs its directory
-            # writable for -wal/-shm files). Its config and extensions stay read-only so a job
-            # cannot change how omp behaves outside the sandbox.
-            a += ["--bind", str(agent_dir), str(agent_dir)]
-            for ro in OMP_READONLY:
-                if (agent_dir / ro).exists():
-                    a += ["--ro-bind", str(agent_dir / ro), str(agent_dir / ro)]
-        for sub in OMP_SCRATCH:
-            if (omp_home / sub).is_dir():
-                a += ["--tmpfs", str(omp_home / sub)]
-    for h in agent.sandbox_hide:
-        a += ["--tmpfs", str(h)]
-    a += ["--bind" if access == "write" else "--ro-bind", ".", str(workspace),
-          "--chdir", str(workspace), "--"]
-    return a
-
-
 def build_invocation(agent: AgentConfig, task: str, context: str | None, workspace: Path,
                      access: str, *, delegation: bool = False, bridge_socket: Path | None = None,
                      protected: tuple[Path, ...] = ()) -> Invocation:
@@ -161,8 +128,6 @@ def build_invocation(agent: AgentConfig, task: str, context: str | None, workspa
                 # --only-mcp filters server discovery. --no-tools would suppress the job server.
                 argv += ["--only-mcp", MCP_NAME]
             argv += ["--tools", OMP_WRITE_TOOLS if access == "write" else OMP_READ_TOOLS]
-        elif agent.sandbox is not None:
-            argv = omp_sandbox_argv(agent, workspace, access) + argv
     elif agent.adapter == "command":
         if access == "write":
             raise ValueError("command write access is unsupported")
@@ -178,9 +143,10 @@ def build_invocation(agent: AgentConfig, task: str, context: str | None, workspa
         argv = [b, "--print", "--mode", "json", "--no-session", "--tools", PI_READ_TOOLS]
     else:  # pragma: no cover - config validation prevents this
         raise ValueError("unknown adapter")
-    if delegation and agent.adapter != "command":
+    confined = agent.adapter != "command" and (delegation or (agent.adapter == "omp" and agent.sandbox is not None))
+    if confined:
         argv[0] = "/run/spqr-bin/" + agent.binary.name
-        argv = confinement_argv(agent, workspace, access, bridge_socket, protected) + argv
+        argv = confinement_argv(agent, workspace, access, bridge_socket if delegation else None, protected) + argv
     return Invocation(argv=argv, stdin=stdin)
 
 

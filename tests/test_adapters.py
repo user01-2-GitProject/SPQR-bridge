@@ -10,6 +10,7 @@ import pytest
 from spqr_bridge.adapters import (
     HELP_ARGV, REQUIRED_FLAGS, ParseResult, build_invocation, is_usage_exhausted, parse_output,
 )
+from spqr_bridge.confinement import confined_env
 from spqr_bridge.config import ADAPTERS, AgentConfig
 from spqr_bridge.envpolicy import scrub
 
@@ -20,7 +21,7 @@ ALL = list(ADAPTERS)
 
 
 def agent(adapter, **kw):
-    return AgentConfig(adapter=adapter, binary=Path(f"/opt/{adapter}"), enabled=True, **kw)
+    return AgentConfig(adapter=adapter, binary=kw.pop("binary", Path(f"/opt/{adapter}")), enabled=True, **kw)
 
 
 def test_claude_read_only_argv():
@@ -235,39 +236,50 @@ def test_omp_write_config_needs_sandbox():
         agent("omp", sandbox=Path("bwrap"))
 
 
-def test_omp_sandboxed_argv():
+def test_omp_sandboxed_argv(tmp_path):
+    binary = tmp_path / "omp"
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o700)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
     a = agent("omp", allow_write=True, sandbox=Path("/usr/bin/bwrap"), model="google/gemini-flash",
-              sandbox_hide=[Path("/home/u/.config/spqr")])
-    w = build_invocation(a, INJECT, None, WS, "write").argv
-    assert w[0] == "/usr/bin/bwrap"
-    assert w[w.index("--ro-bind") + 1:w.index("--ro-bind") + 3] == ["/", "/"]
-    assert w[w.index(".") - 1:w.index(".") + 2] == ["--bind", ".", str(WS)]
-    assert w[w.index("--chdir") + 1] == str(WS)
-    assert ["--tmpfs", "/home/u/.config/spqr"] == w[w.index("/home/u/.config/spqr") - 1:w.index("/home/u/.config/spqr") + 1]
-    omp = w[w.index("--") + 1:]
-    assert omp[:4] == ["/opt/omp", "-p", "--mode", "text"]
+              sandbox_hide=[Path("/home/u/.config/spqr")], binary=binary)
+    w = build_invocation(a, INJECT, None, workspace, "write").argv
+    assert w[0] == "/usr/bin/setpriv"
+    assert "/usr/bin/pasta" in w
+    assert not any(w[i:i + 2] == ["--ro-bind", "/"] for i in range(len(w) - 1))
+    assert w[w.index(str(workspace)) - 2:w.index(str(workspace))] == ["--bind", "."]
+    assert w[w.index("--chdir") + 1] == str(workspace)
+    omp = w[w.index("/run/spqr-bin/omp", w.index("--chdir")):]
+    assert omp[:4] == ["/run/spqr-bin/omp", "-p", "--mode", "text"]
     assert omp[omp.index("--model") + 1] == "google/gemini-flash"
     assert "--approval-mode" in omp
+    assert "--no-tools" not in omp
+    assert not any("/home/u/.config/spqr" in x for x in w)
     assert not any("pwned" in x for x in w)
-    r = build_invocation(a, "x", None, WS, "read_only").argv
-    assert r[r.index(".") - 1] == "--ro-bind"  # workspace read-only; only omp's own state dir may be --bind
+    r = build_invocation(a, "x", None, workspace, "read_only").argv
+    assert r[r.index(str(workspace)) - 2] == "--ro-bind"
     assert "--approval-mode" not in r
 
 
 @pytest.mark.skipif(not Path("/usr/bin/bwrap").exists(), reason="bwrap not installed")
 def test_omp_sandbox_blocks_writes_outside_workspace(tmp_path):
     import os, subprocess
-    from spqr_bridge.adapters import omp_sandbox_argv
     ws, outside, secret = tmp_path / "ws", tmp_path / "outside", tmp_path / "secret"
     ws.mkdir(); outside.mkdir(); secret.mkdir(); (secret / "tok").write_text("s")
-    a = agent("omp", allow_write=True, sandbox=Path("/usr/bin/bwrap"), sandbox_hide=[secret])
-    script = (f"echo ok > in.txt; echo x > {outside}/out.txt; echo y > $HOME/.spqr-escape-test; "
-              f"ls {secret}; true")
+    binary = tmp_path / "fake-omp"
+    binary.write_text("#!/bin/sh\n" +
+                      f"echo ok > in.txt; echo x > {outside}/out.txt; echo y > $HOME/.spqr-escape-test; "
+                      f"ls {secret}; true\n")
+    binary.chmod(0o700)
+    a = agent("omp", allow_write=True, sandbox=Path("/usr/bin/bwrap"), binary=binary,
+              local_network=True, sandbox_hide=[secret])
     for access in ("write", "read_only"):
         fd = os.open(ws, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            r = subprocess.run(omp_sandbox_argv(a, ws, access) + ["sh", "-c", script], capture_output=True,
-                               cwd=f"/proc/self/fd/{fd}", pass_fds=(fd,), text=True)
+            r = subprocess.run(build_invocation(a, "test", None, ws, access).argv,
+                               capture_output=True, cwd=f"/proc/self/fd/{fd}",
+                               env=confined_env(tmp_path, []), pass_fds=(fd,), text=True)
         finally:
             os.close(fd)
         assert r.returncode == 0, r.stderr

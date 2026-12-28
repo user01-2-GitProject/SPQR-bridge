@@ -26,7 +26,7 @@ from . import delegation_ipc
 from .adapters import Invocation, build_invocation, is_usage_exhausted, parse_output
 from .config import MAX_DELEGATION_LEVEL, AgentConfig, BridgeConfig
 from .dispatch_seal import build_dispatch_seal
-from .confinement import confined_env
+from .confinement import add_omp_auth_snapshot, confined_env, create_omp_auth_snapshot
 from .envpolicy import DEPTH_VAR, MAX_DEPTH, build_env, current_depth, scrub
 from .natives import PREPARE_TIMEOUT, OmpNatives
 from .paths import PathPolicyError, PinnedDir, check_pinned, check_runtime_workspace, pin_workspace
@@ -392,10 +392,12 @@ class Supervisor:
             if self._prelaunch_refusal(job) is not None:
                 job.request_stop("cancelled")
 
-    async def _run_worker(self, job: _Job, tmp: Path) -> tuple[ProcResult, str | None]:
+    async def _run_worker(self, job: _Job, tmp: Path,
+                          omp_snapshot: Path | None = None) -> tuple[ProcResult, str | None]:
         inv = job.inv
         endpoint = token = None
-        confined = self.s.delegation and job.agent.adapter != "command"
+        confined = job.agent.adapter != "command" and (
+            self.s.delegation or (job.agent.adapter == "omp" and job.agent.sandbox is not None))
         try:
             if confined:
                 path = None
@@ -414,14 +416,16 @@ class Supervisor:
             except PathPolicyError as e:
                 return ProcResult("spawn_failed", error=str(e)), None
             if confined:
-                task, context = job.worker_input
-                try:
-                    inv = build_invocation(job.agent, task, context, job.ws.path,
-                                           "write" if job.write else "read_only",
-                                           delegation=True, bridge_socket=path,
-                                           protected=self.worker_protected)
-                except ValueError as e:
-                    return ProcResult("spawn_failed", error=str(e)), None
+                if self.s.delegation:
+                    task, context = job.worker_input
+                    try:
+                        inv = build_invocation(job.agent, task, context, job.ws.path,
+                                               "write" if job.write else "read_only",
+                                               delegation=True, bridge_socket=path,
+                                               protected=self.worker_protected)
+                    except ValueError as e:
+                        return ProcResult("spawn_failed", error=str(e)), None
+                inv = Invocation(add_omp_auth_snapshot(inv.argv, omp_snapshot), inv.stdin)
                 env = confined_env(tmp, job.agent.env_passthrough, token)
             else:
                 env = build_env(tmp, job.agent.env_passthrough)
@@ -479,7 +483,14 @@ class Supervisor:
             await self._omp_natives.ensure(job.agent, lambda argv: self._prepare(argv, job, tmp))
         if job.stop.is_set():
             return self._stopped(job, started=False)
-        res, token = await self._run_worker(job, tmp)
+        omp_snapshot = None
+        if job.agent.adapter == "omp" and (self.s.delegation or job.agent.sandbox is not None):
+            source = Path(os.environ.get("PI_CODING_AGENT_DIR", str(Path.home() / ".omp/agent"))) / "agent.db"
+            try:
+                omp_snapshot = create_omp_auth_snapshot(source, tmp / "omp-agent.db")
+            except (OSError, RuntimeError) as e:
+                return "failed", {"error": f"omp_login_snapshot: {e}"}
+        res, token = await self._run_worker(job, tmp, omp_snapshot)
 
         def clean(text: str) -> str:
             return scrub(text.replace(token, "[REDACTED]") if token else text)

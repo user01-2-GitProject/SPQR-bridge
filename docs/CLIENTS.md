@@ -18,8 +18,9 @@ whichever agent runs the slot's command holds it.
   becomes a thin forwarder to the `spqr-bridge` daemon, so every slot can be open at once and each
   still sees only its own jobs. Without the daemon it runs standalone, and only one client can
   hold the bridge at a time (the server locks its `state_dir`). Client configs are the same
-  either way. No network listener. The OpenCode and agy workers, and confined
-  delegation jobs, reach the internet but not services on this computer or its private networks. HTTP for Tailscale is a separate step.
+  either way. No network listener. OpenCode, agy, sandboxed OMP jobs, and confined delegation
+  jobs reach the internet but not services on this computer or its private networks unless the
+  operator explicitly enables an OMP agent's `local_network = true`. HTTP for Tailscale is a separate step.
 - **Swapping the holder:** point a different agent at the same slot and remove it from the old
   one. To cut someone off, set `enabled = false` on the slot or drop its digest from the registry.
 
