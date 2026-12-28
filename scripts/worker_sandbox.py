@@ -102,7 +102,8 @@ def _agy_login_item(bus: str) -> str:
         raise RuntimeError("could not search the keyring for agy's login")
     items = [path for paths in json.loads(found.stdout)["data"] for path in paths]
     if len(items) != 1:
-        raise RuntimeError(f"expected one agy login in the keyring, found {len(items)}; run 'agy' to sign in")
+        raise RuntimeError(f"expected one agy login in the keyring, found {len(items)}; "
+                           "sign in with 'agy' if there is none, or remove the extra one")
     return items[0]
 
 

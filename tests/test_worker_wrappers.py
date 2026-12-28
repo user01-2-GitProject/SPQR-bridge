@@ -21,7 +21,7 @@ def fake_cli(directory: Path, name: str) -> Path:
     (directory / f"{name}.sibling").write_text("loaded")
     path.write_text(
         "#!/usr/bin/env python3\n"
-        "import json, os, socket, sys\n"
+        "import json, os, resource, socket, sys\n"
         "from pathlib import Path\n"
         "probe = json.loads(Path(__file__).with_name('probe.json').read_text())\n"
         "task = sys.stdin.read()\n"
@@ -60,7 +60,7 @@ def fake_cli(directory: Path, name: str) -> Path:
         "config = write_marker(config_path)\n"
         "data = write_marker(data_path)\n"
         "home_text = ' '.join(p.read_text(errors='replace') for p in home.rglob('*') if p.is_file())\n"
-        "print(json.dumps({'env': sorted(os.environ), 'ipc': os.readlink('/proc/self/ns/ipc'), 'home_text': home_text, 'argv': sys.argv[1:], 'argv0': sys.argv[0], 'cwd': os.getcwd(), 'task': task,\n"
+        "print(json.dumps({'env': sorted(os.environ), 'core': resource.getrlimit(resource.RLIMIT_CORE), 'ipc': os.readlink('/proc/self/ns/ipc'), 'home_text': home_text, 'argv': sys.argv[1:], 'argv0': sys.argv[0], 'cwd': os.getcwd(), 'task': task,\n"
         "    'outside': outside, 'workspace': workspace, 'root_writable': root_writable, 'config': config, 'data': data,\n"
         "    'home_secret': visible_home_secret, 'run_visible': run_visible, 'socket': socket_result,\n"
         "    'xdg_home': xdg_home, 'sibling': sibling,\n"
@@ -238,6 +238,17 @@ def test_job_gets_no_host_environment_or_shared_memory(tmp_path, kind):
         allowed |= {"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"}
     assert set(output["env"]) <= allowed
     assert output["ipc"] != os.readlink("/proc/self/ns/ipc")
+    assert output["core"] == [1, 1]
+
+
+@pytest.mark.parametrize("target", ["/home/spqr-worker/.gemini/trustedFolders.json", "bin/planted"])
+def test_job_cannot_change_cli_folder_or_agy_state(tmp_path, target):
+    state = tmp_path / "home/.gemini/trustedFolders.json"
+    state.parent.mkdir(parents=True)
+    state.write_text("{}")
+    result = run_wrapper(tmp_path, "agy", "inspect", outside=tmp_path / target)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["outside"] == "blocked"
 
 
 @pytest.mark.parametrize("items", [(), ("/org/freedesktop/secrets/collection/a/1",

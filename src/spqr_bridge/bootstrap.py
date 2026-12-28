@@ -34,6 +34,7 @@ import errno
 import json
 import os
 import platform
+import resource
 import shutil
 import stat
 import sys
@@ -81,6 +82,7 @@ os.close(fd)
 """ + _KEYRING_FILTER + r"""
 deny_keyring_syscalls()
 
+resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
 os.umask(0o077)
 Path(os.environ["CODEX_HOME"]).mkdir(parents=True, exist_ok=True)
 configuration = sys.argv[1]
