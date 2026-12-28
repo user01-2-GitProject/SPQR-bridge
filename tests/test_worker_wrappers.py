@@ -494,9 +494,9 @@ def test_worker_docs_describe_the_actual_boundary():
     clients = (ROOT / "docs/CLIENTS.md").read_text()
     security = (ROOT / "docs/SECURITY.md").read_text()
     example = (ROOT / "config/bridge.example.toml").read_text()
-    assert "machine's loopback network" in clients
-    assert "machine's loopback network" in security
-    assert "machine loopback network" in example
+    assert "not services on this computer" in clients
+    assert "pasta" in security and "loopback, private, link-local or Tailscale" in security
+    assert "not this computer's services" in example
     assert 'agy mcp add --env "SPQR_CONFIG_DIR=${SPQR_CONFIG_DIR:-$HOME/.config/spqr}" spqr' in clients
 
 
