@@ -36,7 +36,7 @@ adapter = "command"
 binary = "/ABSOLUTE/PATH/TO/spqr-bridge/scripts/opencode-agent.py"
 enabled = false                 # enable once a bounded live call completes
 allow_write = false
-description = "OpenCode through an empty-root bubblewrap worker: private HOME, read-only config, throwaway cache, no shared server, writable persistent OpenCode data (its login and sessions), and the shared machine loopback network."
+description = "OpenCode through an empty-root bubblewrap worker: no files or login from the host home, throwaway state, no shared server, and the shared machine loopback network."
 
 [agents.omp]
 adapter = "omp"
@@ -56,7 +56,7 @@ adapter = "command"
 binary = "/ABSOLUTE/PATH/TO/spqr-bridge/scripts/agy-agent.py"
 enabled = false                 # enable once a bounded live call completes
 allow_write = false
-description = "agy through an empty-root bubblewrap worker with --no-server and a proxy through which a job can read any secret in the unlocked keyring but not change it; its prompt is visible in the process list, login/config files stay read-only, agy state is private, and it shares the machine loopback network."
+description = "agy through an empty-root bubblewrap worker: it can read only its own login from the keyring, its state is throwaway, its prompt is visible in the process list, and it shares the machine loopback network."
 
 [agents.gemini]
 adapter = "gemini"

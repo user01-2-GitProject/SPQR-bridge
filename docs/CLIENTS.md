@@ -101,15 +101,14 @@ agy mcp add --env "SPQR_CONFIG_DIR=${SPQR_CONFIG_DIR:-$HOME/.config/spqr}" spqr 
 
 The worker wrapper starts agy with `--no-server`, `--sandbox`, the read-only deny rules,
 `--model gemini-4-hydrogen-high`, and `--add-dir` for the workspace. Its prompt is visible in the
-process list. The wrapper hides the host home and `/run`, but agy signs in through a filtered
-`org.freedesktop.secrets` D-Bus proxy. Through it a job can
-read any secret in the unlocked keyring, but cannot create, change or delete items.
-The proxy is required, and the wrapper refuses to run if it is unavailable.
+process list. agy signs in through a filtered keyring proxy: the wrapper looks up agy's own login
+item first, and a job can read that item only. It cannot read, create, change or delete any other
+secret. The wrapper refuses to run without the proxy or when agy is not signed in.
 
-The wrapper binds only the login/config entries needed from `.gemini` into a private worker home,
-read-only, and gives the worker private writable `antigravity-cli`, `sessions` and `tmp`
-directories. Missing writable directories are created only in that throwaway home; host settings,
-MCP files, plugin files and agy logs/databases are never writable by the job.
+Neither worker sees the host home. OpenCode jobs get none of its files, so they run without your
+OpenCode login, config, plugins or sessions, on OpenCode's default model. agy jobs get only
+`installation_id`, `settings.json` and `trustedFolders.json` from `.gemini`, read-only. Everything a
+job writes to its home is thrown away.
 
 **Any other MCP client:** add a stdio server named `spqr` with command
 `$SPQR/scripts/spqr-v2` and the matching slot argument. If the client strips `HOME`, also set

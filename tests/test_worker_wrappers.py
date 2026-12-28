@@ -58,7 +58,8 @@ def fake_cli(directory: Path, name: str) -> Path:
         "state_result = write_marker(state)\n"
         "config = write_marker(config_path)\n"
         "data = write_marker(data_path)\n"
-        "print(json.dumps({'argv': sys.argv[1:], 'argv0': sys.argv[0], 'cwd': os.getcwd(), 'task': task,\n"
+        "home_text = ' '.join(p.read_text(errors='replace') for p in home.rglob('*') if p.is_file())\n"
+        "print(json.dumps({'home_text': home_text, 'argv': sys.argv[1:], 'argv0': sys.argv[0], 'cwd': os.getcwd(), 'task': task,\n"
         "    'outside': outside, 'workspace': workspace, 'root_writable': root_writable, 'config': config, 'data': data,\n"
         "    'home_secret': visible_home_secret, 'run_visible': run_visible, 'socket': socket_result,\n"
         "    'xdg_home': xdg_home, 'sibling': sibling,\n"
@@ -92,6 +93,10 @@ def run_wrapper(tmp_path: Path, kind: str, prompt: str, *, outside: Path | None 
         config_marker = home / ".gemini/config-marker"
         data_marker = state_marker
     fake_cli(bin_dir, kind)
+    busctl = bin_dir / "busctl"
+    busctl.write_text("#!/bin/sh\n"
+                      """echo '{"type":"aoao","data":[["/org/freedesktop/secrets/collection/test/1"],[]]}'\n""")
+    busctl.chmod(0o700)
     path_parts = [str(bin_dir)]
     if not missing_bwrap:
         path_parts.append("/usr/bin")
@@ -128,13 +133,14 @@ def test_wrapper_allows_cli_state_but_blocks_host_write(tmp_path, kind):
         base = Path(location)
         outside = base / "outside.txt"
         result = run_wrapper(base, kind, "inspect", outside=outside)
+        leftovers = [str(path) for path in (base / "home").rglob("*") if path.is_file()]
     assert result.returncode == 0, result.stderr
     output = json.loads(result.stdout)
     assert output["outside"] == "blocked"
     assert output["state"] == "wrote"
-    assert output["config"] == "blocked"
     assert output["data"] == "wrote"
     assert not outside.exists()
+    assert leftovers == []
 
 
 @pytest.mark.parametrize("kind", ["opencode", "agy"])
@@ -216,21 +222,34 @@ def test_wrapper_rejects_symlinked_home(tmp_path):
     assert "symlink" in result.stderr.lower()
 
 
-def test_proxy_argv_filters_secret_service_calls():
+def test_agy_proxy_reaches_only_its_own_keyring_item():
     sys.path.insert(0, str(ROOT / "scripts"))
     from worker_sandbox import _proxy_argv
 
-    argv = _proxy_argv(7, "unix:path=/run/user/1000/bus", "/tmp/proxy/bus")
     root = "/org/freedesktop/secrets"
+    item = f"{root}/collection/login/7"
+    argv = _proxy_argv(7, "unix:path=/run/user/1000/bus", "/tmp/proxy/bus", [item])
     allowed = {
-        f"Secret.Service.OpenSession@{root}", f"Secret.Service.SearchItems@{root}",
-        f"Secret.Service.Unlock@{root}", f"Secret.Service.GetSecrets@{root}",
-        f"Secret.Service.ReadAlias@{root}", f"Secret.Collection.SearchItems@{root}/*",
-        f"Secret.Item.GetSecret@{root}/collection/*",
-        f"DBus.Properties.Get@{root}/*", f"DBus.Properties.GetAll@{root}/*",
+        f"DBus.Properties.Get@{root}", f"Secret.Service.OpenSession@{root}",
+        f"Secret.Service.Unlock@{root}", f"Secret.Collection.SearchItems@{root}/aliases/default",
+        f"Secret.Item.GetSecret@{item}",
     }
     assert argv[4:6] == ["--filter", "--see=org.freedesktop.secrets"]
     assert set(argv[6:]) == {f"--call=org.freedesktop.secrets=org.freedesktop.{rule}" for rule in allowed}
+
+
+@pytest.mark.parametrize("kind", ["opencode", "agy"])
+def test_job_sees_no_login_from_the_host_home(tmp_path, kind):
+    home = tmp_path / "home"
+    for relative in (".config/opencode/service.json", ".config/opencode/opencode.json",
+                     ".local/share/opencode/auth.json", ".local/state/opencode/service.json",
+                     ".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/config/mcp.json"):
+        path = home / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fake-secret")
+    result = run_wrapper(tmp_path, kind, "inspect", home=home)
+    assert result.returncode == 0, result.stderr
+    assert "fake-secret" not in json.loads(result.stdout)["home_text"]
 
 
 @pytest.mark.parametrize("kind", ["opencode", "agy"])
@@ -316,37 +335,6 @@ def test_system_cli_does_not_chmod_system_mount_ancestors():
     argv = []
     _cli_mounts(argv, Path("/usr/bin/true"))
     assert "--chmod" not in argv
-
-
-def test_opencode_cache_is_throwaway_and_agy_sessions_are_private(tmp_path):
-    sys.path.insert(0, str(ROOT / "scripts"))
-    from worker_sandbox import PRIVATE_HOME, _sandbox_argv, _state_bindings
-
-    home = tmp_path / "home"
-    workspace = tmp_path / "workspace"
-    (home / ".config/opencode").mkdir(parents=True)
-    (home / ".local/share/opencode").mkdir(parents=True)
-    (home / ".cache/opencode").mkdir(parents=True)
-    (home / ".gemini").mkdir()
-    (home / ".gemini/config").write_text("{}")
-    workspace.mkdir()
-    cli = tmp_path / "bin" / "opencode"
-    cli.parent.mkdir()
-    cli.write_text("#!/bin/sh\n")
-
-    opencode_state = _state_bindings("opencode", home)
-    assert (home / ".cache/opencode", True) not in opencode_state
-    opencode_argv = _sandbox_argv("opencode", cli, workspace, opencode_state, "task", None, home)
-    cache_index = opencode_argv.index(str(PRIVATE_HOME / ".cache/opencode"))
-    assert opencode_argv[cache_index - 1] == "--dir"
-
-    agy_state = _state_bindings("agy", home)
-    assert (home / ".gemini/config", False) in agy_state
-    assert (home / ".gemini", False) not in agy_state
-    assert (home / ".gemini/sessions", True) not in agy_state
-    agy_argv = _sandbox_argv("agy", cli, workspace, agy_state, "task", None, home)
-    assert str(PRIVATE_HOME / ".gemini/sessions") in agy_argv
-    assert str(PRIVATE_HOME / ".gemini/antigravity-cli") in agy_argv
 
 
 def test_sandbox_keeps_required_lifecycle_and_seccomp_guards(tmp_path):

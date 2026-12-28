@@ -33,8 +33,7 @@ PROTECTED_HOME_PATHS = (
 )
 AGY_MODEL = "gemini-4-hydrogen-high"
 AGY_READ_ONLY_NAMES = frozenset({
-    "config", "google_accounts.json", "installation_id", "oauth_creds.json",
-    "settings.json", "trustedFolders.json",
+    "installation_id", "settings.json", "trustedFolders.json",
 })
 AGY_SETTINGS = json.dumps({
     "permissions": {
@@ -62,10 +61,7 @@ def _validate_workspace(workspace: Path, home: Path) -> None:
 
 def _state_bindings(kind: str, home: Path) -> tuple[tuple[Path, bool], ...]:
     if kind == "opencode":
-        return tuple((home / relative, writable) for relative, writable in (
-            (".config/opencode", False),
-            (".local/share/opencode", True),
-        ) if (home / relative).is_dir())
+        return ()
     gemini = home / ".gemini"
     if not gemini.is_dir():
         return ()
@@ -95,20 +91,33 @@ def _readonly_ancestors(targets: tuple[Path, ...]) -> tuple[Path, ...]:
     return tuple(sorted(ancestors, key=lambda path: (len(path.parts), str(path))))
 
 
-def _proxy_argv(ready_fd: int, bus: str, socket: str) -> list[str]:
+def _agy_login_items(bus: str) -> list[str]:
+    found = subprocess.run(
+        ["busctl", f"--address={bus}", "--json=short", "call", "org.freedesktop.secrets",
+         "/org/freedesktop/secrets", "org.freedesktop.Secret.Service", "SearchItems", "a{ss}",
+         "2", "service", "gemini", "username", "antigravity"],
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    if found.returncode != 0:
+        raise RuntimeError("could not search the keyring for agy's login")
+    items = [path for paths in json.loads(found.stdout)["data"] for path in paths]
+    if not items:
+        raise RuntimeError("agy's login is not in the keyring; run 'agy' once to sign in")
+    return items
+
+
+def _proxy_argv(ready_fd: int, bus: str, socket: str, items: list[str]) -> list[str]:
+    call = "--call=org.freedesktop.secrets=org.freedesktop"
+    root = "/org/freedesktop/secrets"
     return [
         shutil.which("xdg-dbus-proxy") or "xdg-dbus-proxy",
         f"--fd={ready_fd}", bus, socket, "--filter",
         "--see=org.freedesktop.secrets",
-        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.OpenSession@/org/freedesktop/secrets",
-        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.SearchItems@/org/freedesktop/secrets",
-        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.Unlock@/org/freedesktop/secrets",
-        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.GetSecrets@/org/freedesktop/secrets",
-        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Service.ReadAlias@/org/freedesktop/secrets",
-        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Collection.SearchItems@/org/freedesktop/secrets/*",
-        "--call=org.freedesktop.secrets=org.freedesktop.Secret.Item.GetSecret@/org/freedesktop/secrets/collection/*",
-        "--call=org.freedesktop.secrets=org.freedesktop.DBus.Properties.Get@/org/freedesktop/secrets/*",
-        "--call=org.freedesktop.secrets=org.freedesktop.DBus.Properties.GetAll@/org/freedesktop/secrets/*",
+        f"{call}.DBus.Properties.Get@{root}",
+        f"{call}.Secret.Service.OpenSession@{root}",
+        f"{call}.Secret.Service.Unlock@{root}",
+        f"{call}.Secret.Collection.SearchItems@{root}/aliases/default",
+        *(f"{call}.Secret.Item.GetSecret@{item}" for item in items),
     ]
 
 
@@ -118,11 +127,12 @@ def _proxy() -> tuple[subprocess.Popen[bytes], int, str] | None:
     bus = os.environ.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path={runtime}/bus"
     if proxy_binary is None or not (runtime / "bus").exists():
         return None
+    items = _agy_login_items(bus)
     proxy_dir = Path(tempfile.mkdtemp(prefix="spqr-worker-bus-"))
     socket = proxy_dir / "bus"
     ready, child = os.pipe()
     proxy = subprocess.Popen(
-        _proxy_argv(child, bus, str(socket)),
+        _proxy_argv(child, bus, str(socket), items),
         pass_fds=(child,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     os.close(child)
@@ -171,10 +181,12 @@ def _sandbox_argv(kind: str, cli: Path, workspace: Path, state: tuple[tuple[Path
     state_targets = tuple(PRIVATE_HOME / source.relative_to(home) for source, _ in state if source.is_dir())
     private_targets = state_targets
     if kind == "opencode":
-        private_targets += (PRIVATE_HOME / ".cache/opencode",)
+        private_targets += tuple(PRIVATE_HOME / relative for relative in (
+            ".cache/opencode", ".config/opencode", ".local/share/opencode"))
     if kind == "agy":
         private_targets += (PRIVATE_HOME / ".gemini", PRIVATE_HOME / ".gemini/sessions",
-                            PRIVATE_HOME / ".gemini/tmp", PRIVATE_HOME / ".gemini/antigravity-cli")
+                            PRIVATE_HOME / ".gemini/tmp", PRIVATE_HOME / ".gemini/antigravity-cli",
+                            PRIVATE_HOME / ".gemini/config")
     cli_directories = (cli.parent, resolved_cli.parent)
     command.extend([arg for directory in _private_dirs((workspace, *cli_directories, *private_targets))
                     for arg in ("--dir", str(directory))])
