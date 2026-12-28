@@ -95,6 +95,8 @@ class AgentConfig(_Strict):
     model: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$")
     sandbox: Path | None = None
     sandbox_hide: list[Path] = Field(default_factory=list, max_length=32)
+    # omp only: let confined jobs reach services on this computer, such as a local model server.
+    local_network: bool = False
     profile: str | None = Field(default=None, max_length=64)
 
     @field_validator("binary")
@@ -125,8 +127,9 @@ class AgentConfig(_Strict):
     def _omp_no_write(self) -> "AgentConfig":
         if self.adapter in NO_WRITE_ADAPTERS and self.allow_write:
             raise ValueError(f"{self.adapter} has no enforced file restriction; allow_write is not supported")
-        if self.adapter != "omp" and (self.model or self.sandbox or self.sandbox_hide):
-            raise ValueError("model, sandbox and sandbox_hide are only supported for the omp adapter")
+        if self.adapter != "omp" and (self.model or self.sandbox or self.sandbox_hide
+                                      or self.local_network):
+            raise ValueError("model, sandbox, sandbox_hide and local_network are only supported for the omp adapter")
         if self.sandbox is not None and not self.sandbox.is_absolute():
             raise ValueError("sandbox must be an absolute path to bwrap")
         if any(not h.is_absolute() for h in self.sandbox_hide):
