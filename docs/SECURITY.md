@@ -1,8 +1,9 @@
 # Security boundaries — SPQR Agent Bridge
 
-**Summary:** the bridge enforces policy and supervises worker processes. With daemon delegation
-enabled, it also applies an operating-system boundary to tool-capable workers. With delegation
-disabled, backend restrictions remain the worker boundary.
+**Summary:** the bridge enforces policy and supervises worker processes. It applies an
+operating-system boundary to sandboxed OMP jobs and to tool-capable workers when daemon
+delegation is enabled. With delegation disabled, unsandboxed backends retain their backend
+restrictions.
 **Platform: Linux only** (`/proc/self/fd` pinning, POSIX process groups, `fcntl`). Nothing is
 claimed for macOS or Windows.
 
@@ -49,7 +50,7 @@ claimed for macOS or Windows.
   stopped, and daemon restart clears it. Jobs at the configured depth limit and command jobs
   receive no job credential. The job socket offers `list_agents`, `start_task`, `get_task` and
   `cancel_task` through a stdio MCP forwarder.
-- **Worker confinement.** In delegation mode the daemon starts tool-capable workers under
+- **Worker confinement.** Sandboxed OMP jobs, and all tool-capable workers in delegation mode, start under
   bubblewrap with a private PID namespace and `/proc`, private home and runtime directories,
   a restricted filesystem mount list and a pinned workspace mounted read-only or read/write
   according to job access. The worker cannot mount the host's slot credential directory,
@@ -59,6 +60,11 @@ claimed for macOS or Windows.
   rejects `keyctl`, `add_key` and `request_key` with `EPERM`. The worker cannot read, modify or
   join keyrings through those syscalls. The launch fails closed if the required bubblewrap
   namespaces, Landlock ABI 9, system Python bootstrap or libseccomp filter are unavailable.
+  Each job gets its own network through `pasta`. It reaches public IPv4 addresses, but not
+  loopback, private, link-local or Tailscale IPv4 ranges, and it has no IPv6. DNS goes through
+  `pasta` to the host's resolver. The launch fails if `pasta`, `ip` or `setpriv` is missing.
+  `local_network = true` on an omp agent turns this off for that agent, for a model server on
+  this computer. The OpenCode and agy worker scripts use the same network.
 - **Tree termination.** The daemon revalidates the slot and grant on job requests and polls
   active delegation jobs every 0.5 seconds. Revocation stops the affected tree. Parent exit,
   timeout or cancellation stops descendants, and usage exhaustion stops the tree. Cleanup
@@ -96,7 +102,7 @@ claimed for macOS or Windows.
 |---|---|---|---|
 | Claude Code | `--restricted`, `Read,Grep,Glob`, `dontAsk`, strict empty MCP | Adds `Edit,Write` with `acceptEdits` | Confined in delegation mode. Bridge MCP unavailable. |
 | Codex | Read-only workspace | Writable workspace | Native CLI sandbox with delegation off. Outer worker confinement and job bridge MCP when delegation is on and the level permits. |
-| OMP | Read-only workspace with bubblewrap configured or delegation on | Requires configured sandbox and write permission | Confined jobs receive an access-specific built-in tool list. Eligible jobs also select the job bridge server with `--only-mcp spqr-bridge`. At the depth limit, `--no-tools` with `--tools` keeps the named built-ins and disables MCP. With neither delegation nor configured bubblewrap, read-only is prompt-level. |
+| OMP | Read-only workspace with bubblewrap configured or delegation on | Requires configured sandbox and write permission | Sandboxed jobs receive an empty-root filesystem and an access-specific built-in tool list. Eligible delegated jobs also select the job bridge server with `--only-mcp spqr-bridge`. At the depth limit, `--no-tools` with `--tools` keeps the named built-ins and disables MCP. With neither delegation nor configured bubblewrap, read-only is prompt-level. |
 | Command | Operator-supplied executable and argv | Write mode rejected | Trusted scripts or tool-less adapters. No job credential, bridge MCP or additional worker confinement. |
 
 `doctor` scans each CLI's `--help` text and reports `flags_not_advertised`. This is informational
@@ -104,10 +110,12 @@ only: Claude omits `--max-turns` from its help, yet a live invocation accepted i
 proved only by a live smoke, which `doctor` never runs (it makes zero model requests).
 
 Confinement mounts the configured executable directly. Configure a standalone Codex executable
-when a package-manager shim requires launcher files outside the mounted runtime. The launcher
-copies Codex `auth.json` and OMP `agent.db` and its WAL into private worker storage when present.
-Provider login refreshes within that storage do not update the host copies. Claude may need a
-provider API key explicitly allowed by the operator.
+when a package-manager shim requires launcher files outside the mounted runtime. For sandboxed
+OMP jobs, the launcher reads `agent.db` through SQLite outside the sandbox and creates a 0600
+per-job snapshot containing only active login rows, with refresh tokens retained only for
+`google-antigravity`; all non-auth tables are empty. The snapshot is discarded with the job, so
+provider refreshes cannot update the host database. Claude may need a provider API key explicitly
+allowed by the operator.
 
 ## Residual risks
 
@@ -117,8 +125,8 @@ provider API key explicitly allowed by the operator.
 - A write parent and write child can modify the same workspace concurrently. Jobs can expose
   files and data that the operator makes available to the worker. Outputs are untrusted, and
   secret scrubbing is best effort.
-- Workers retain network access for provider calls. The boundary does not restrict TCP
-  traffic or prevent a worker from using authority copied into its workspace or forwarded
+- Workers retain network access for provider calls. The boundary does not restrict
+  traffic to public addresses or prevent a worker from using authority copied into its workspace or forwarded
   through operator-approved environment variables. Provider login material made available
   to the worker remains readable by that worker. Hard links and host bind mounts already
   inside a permitted workspace can expose externally sourced files.

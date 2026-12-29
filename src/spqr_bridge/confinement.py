@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import os
+import sqlite3
 import sys
 import sysconfig
 from pathlib import Path
 
+from .bootstrap import _BOOTSTRAP, _KEYRING_FILTER, internet_only
 from .config import AgentConfig
 from .envpolicy import BASE_ALLOW, JOB_TOKEN, build_env
 from .paths import paths_overlap
@@ -15,115 +18,17 @@ BWRAP = Path("/usr/bin/bwrap")
 JOB_SOCKET = Path("/run/spqr-job/socket")
 MCP_NAME = "spqr-bridge"
 OMP_OVERLAY = "/run/spqr-omp-config.json"
+OMP_AUTH_DEST = "/run/spqr-seed/.omp@agent@agent.db"
 PRIVATE_HOME = Path("/run/spqr-home")
 
-_KEYRING_FILTER = r"""
-def deny_keyring_syscalls():
-    seccomp = ctypes.CDLL("libseccomp.so.2")
-    seccomp.seccomp_init.argtypes = (ctypes.c_uint32,)
-    seccomp.seccomp_init.restype = ctypes.c_void_p
-    seccomp.seccomp_syscall_resolve_name.argtypes = (ctypes.c_char_p,)
-    seccomp.seccomp_rule_add.argtypes = (
-        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint,
-    )
-    seccomp.seccomp_load.argtypes = (ctypes.c_void_p,)
-    seccomp.seccomp_release.argtypes = (ctypes.c_void_p,)
-    seccomp.seccomp_release.restype = None
-    context = seccomp.seccomp_init(0x7fff0000)  # SCMP_ACT_ALLOW
-    if not context:
-        raise RuntimeError("confinement unavailable: seccomp initialization failed")
-    try:
-        deny = 0x00050000 | errno.EPERM  # SCMP_ACT_ERRNO(EPERM)
-        for name in (b"keyctl", b"add_key", b"request_key"):
-            number = seccomp.seccomp_syscall_resolve_name(name)
-            if number < 0 or seccomp.seccomp_rule_add(context, deny, number, 0) != 0:
-                raise RuntimeError("confinement unavailable: seccomp keyring rule failed")
-        if seccomp.seccomp_load(context) != 0:
-            raise RuntimeError("confinement unavailable: seccomp load failed")
-    finally:
-        seccomp.seccomp_release(context)
-"""
-
-# Run from the system interpreter in isolated mode, before loading any worker code.
-# Landlock ABI 9 restricts even pathname Unix sockets accidentally exposed by a mount.
-_BOOTSTRAP = r"""
-import ctypes
-import errno
-import json
-import os
-import platform
-import shutil
-import stat
-import sys
-from pathlib import Path
-
-for name in os.listdir("/proc/self/fd"):
-    if int(name) > 2:
-        try:
-            os.close(int(name))
-        except OSError:
-            pass  # The descriptor used to list /proc/self/fd is already closed.
-
-system = ctypes.CDLL(None, use_errno=True)
-if platform.machine() not in ("x86_64", "aarch64"):
-    raise SystemExit("confinement unavailable: unsupported Landlock syscall architecture")
-if system.syscall(444, 0, 0, 1) < 9:
-    raise SystemExit("confinement unavailable: Landlock ABI 9 required")
-
-def checked(result):
-    if result < 0:
-        raise OSError(ctypes.get_errno(), "Landlock setup failed")
-    return result
-
-resolve_unix = 1 << 16
-abstract_unix_and_signal = 3
-ruleset = (ctypes.c_uint64 * 3)(resolve_unix, 0, abstract_unix_and_signal)
-fd = checked(system.syscall(444, ctypes.byref(ruleset), ctypes.sizeof(ruleset), 0))
-socket = Path("/run/spqr-job/socket")
-if socket.exists():
-    info = socket.lstat()
-    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise SystemExit("confinement unavailable: invalid job socket")
-    class PathRule(ctypes.Structure):
-        _pack_ = 1
-        _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
-    directory = os.open(socket.parent, os.O_PATH | os.O_DIRECTORY)
-    rule = PathRule(resolve_unix, directory)
-    checked(system.syscall(445, fd, 1, ctypes.byref(rule), 0))
-    os.close(directory)
-checked(system.prctl(38, 1, 0, 0, 0))  # PR_SET_NO_NEW_PRIVS
-checked(system.syscall(446, fd, 0))
-os.close(fd)
-
-""" + _KEYRING_FILTER + r"""
-deny_keyring_syscalls()
-
-os.umask(0o077)
-Path(os.environ["CODEX_HOME"]).mkdir(parents=True, exist_ok=True)
-configuration = sys.argv[1]
-if configuration == "omp":
-    Path("/run/spqr-omp-config.json").write_text('{"mcp":{"enableProjectConfig":false,"shared":false}}')
-    if socket.exists():
-        agent_dir = Path(os.environ["PI_CODING_AGENT_DIR"])
-        agent_dir.mkdir(parents=True, exist_ok=True)
-        executable = sys.argv[2]
-        loader = sys.argv[3]
-        server = {"command": executable, "args": ["-I", "-c", loader, "--socket", str(socket)]}
-        (agent_dir / "mcp.json").write_text(json.dumps({"mcpServers": {"spqr-bridge": server}}))
-command_at = 4 if configuration == "omp" else 2
-for seed in Path("/run/spqr-seed").iterdir():
-    destination = Path(os.environ["HOME"]) / seed.name.replace("@", "/")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(seed, destination)
-os.execv(sys.argv[command_at], sys.argv[command_at:])
-"""
-
 _SYSTEM_PATHS = (
-    "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/hosts", "/etc/resolv.conf",
+    "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/hosts",
     "/etc/nsswitch.conf", "/etc/passwd", "/etc/group", "/etc/ld.so.cache", "/etc/localtime",
     "/etc/ssl/certs", "/etc/ssl/cert.pem", "/etc/ssl/openssl.cnf", "/etc/ca-certificates", "/etc/pki",
 )
 _RESERVED = tuple(map(Path, ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc", "/dev", "/run", "/sys")))
+_AUTH_COLUMNS = {"id", "provider", "credential_type", "data", "salt", "disabled_cause",
+                 "identity_key", "account_id", "email", "created_at", "updated_at"}
 
 
 def confined_env(tmp: Path, passthrough: list[str], token: str | None = None) -> dict[str, str]:
@@ -150,6 +55,106 @@ def mcp_argv() -> list[str]:
     return [str(executable), "-I", "-c", loader, "--socket", str(JOB_SOCKET)]
 
 
+def _quoted_identifier(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def create_omp_auth_snapshot(source: Path, target: Path) -> Path | None:
+    if not source.exists():
+        return None
+    if not source.is_file():
+        raise RuntimeError("OMP login database is not a regular file")
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.close(fd)
+    source_db = target_db = None
+    complete = False
+    try:
+        source_db = sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)
+        source_db.execute("PRAGMA query_only = ON")
+        if source_db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise RuntimeError("OMP login database failed integrity checking")
+        tables = {
+            row[0]: row[1]
+            for row in source_db.execute(
+                "SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+            )
+            if row[1] == "table"
+        }
+        if "auth_credentials" not in tables or "auth_schema_version" not in tables:
+            raise RuntimeError("unrecognised OMP login database schema")
+        columns = [row[1] for row in source_db.execute("PRAGMA table_info(auth_credentials)")]
+        if not {"id", "provider", "credential_type", "data"}.issubset(columns):
+            raise RuntimeError("unrecognised OMP credentials schema")
+        if set(columns) - _AUTH_COLUMNS:
+            raise RuntimeError("unrecognised OMP credentials schema")
+        source_db.row_factory = sqlite3.Row
+        credential_rows = list(source_db.execute("SELECT * FROM \"auth_credentials\""))
+        target_db = sqlite3.connect(target)
+        source_db.backup(target_db)
+        source_db.close()
+        source_db = None
+        keep = {name for name in tables if name.startswith("auth_") or name.endswith("schema_version")}
+        for name in tables:
+            if name not in keep:
+                target_db.execute(f"DELETE FROM {_quoted_identifier(name)}")
+        target_db.execute("DELETE FROM \"auth_credentials\"")
+        for row in credential_rows:
+            if "disabled_cause" in columns and row["disabled_cause"] is not None:
+                continue
+            if "salt" in columns and row["salt"] is not None:
+                raise RuntimeError("OMP login database uses unsupported encrypted credentials")
+            provider = row["provider"]
+            credential_type = row["credential_type"]
+            data = row["data"]
+            if credential_type not in ("api_key", "oauth") or not isinstance(data, str):
+                raise RuntimeError("unrecognised OMP credential format")
+            if credential_type == "oauth":
+                try:
+                    payload = json.loads(data)
+                except (TypeError, ValueError):
+                    raise RuntimeError("unrecognised OMP OAuth credential format") from None
+                if not isinstance(payload, dict):
+                    raise RuntimeError("unrecognised OMP OAuth credential format")
+                if provider != "google-antigravity":
+                    for key in ("refresh", "refresh_token", "refreshToken"):
+                        payload.pop(key, None)
+                data = json.dumps(payload, separators=(",", ":"))
+            values = [data if name == "data" else row[name] for name in columns]
+            placeholders = ",".join("?" for _ in values)
+            target_db.execute(
+                f"INSERT INTO \"auth_credentials\" ({','.join(_quoted_identifier(name) for name in columns)}) "
+                f"VALUES ({placeholders})", values)
+        target_db.commit()
+        target_db.execute("PRAGMA journal_mode = DELETE")
+        target_db.execute("VACUUM")
+        target_db.close()
+        target_db = None
+        os.chmod(target, 0o600)
+        complete = True
+        return target
+    except (OSError, sqlite3.Error) as exc:
+        raise RuntimeError("could not read OMP login database") from exc
+    finally:
+        if source_db is not None:
+            source_db.close()
+        if target_db is not None:
+            target_db.close()
+        if target.exists() and not complete:
+            try:
+                target.unlink()
+            except OSError:
+                pass
+
+
+def add_omp_auth_snapshot(argv: list[str], snapshot: Path | None) -> list[str]:
+    if snapshot is None:
+        return argv
+    start = argv.index(str(BWRAP))
+    marker = argv.index("--", start)
+    return [*argv[:marker], "--ro-bind", str(snapshot), OMP_AUTH_DEST, *argv[marker:]]
+
+
 def confinement_argv(agent: AgentConfig, workspace: Path, access: str,
                      bridge_socket: Path | None = None,
                      protected: tuple[Path, ...] = ()) -> list[str]:
@@ -165,6 +170,7 @@ def confinement_argv(agent: AgentConfig, workspace: Path, access: str,
             raise ValueError("confinement unavailable with a TCP D-Bus address")
 
     args = [str(BWRAP), "--unshare-all", "--unshare-user", "--share-net", "--die-with-parent", "--new-session",
+            "--uid", str(os.getuid()), "--gid", str(os.getgid()),
             "--cap-drop", "ALL", "--proc", "/proc", "--dev", "/dev",
             "--tmpfs", "/tmp", "--tmpfs", "/run",
             "--perms", "0700", "--dir", str(PRIVATE_HOME),
@@ -185,14 +191,15 @@ def confinement_argv(agent: AgentConfig, workspace: Path, access: str,
             args.extend(("--symlink", os.readlink(source), name))
         else:
             bind(source, name, optional=True)
+    if agent.local_network:
+        bind(Path("/etc/resolv.conf"), "/etc/resolv.conf", optional=True)
+    else:
+        args.extend(("--ro-bind-data", "9", "/etc/resolv.conf"))
 
     if agent.adapter == "codex":
         auth_home = Path(os.environ.get("CODEX_HOME", str(home / ".codex")))
         bind(auth_home / "auth.json", "/run/spqr-seed/.codex@auth.json", optional=True)
     if agent.adapter == "omp":
-        omp_dir = Path(os.environ.get("PI_CODING_AGENT_DIR", str(home / ".omp/agent")))
-        for name in ("agent.db", "agent.db-wal"):
-            bind(omp_dir / name, f"/run/spqr-seed/.omp@agent@{name}", optional=True)
         bind(home / ".omp/natives", PRIVATE_HOME / ".omp/natives", optional=True)
 
     if bridge_socket is not None:
@@ -209,4 +216,4 @@ def confinement_argv(agent: AgentConfig, workspace: Path, access: str,
     if agent.adapter == "omp":
         command = mcp_argv()
         args.extend((command[0], command[3]))
-    return args
+    return args if agent.local_network else internet_only(args)
